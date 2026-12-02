@@ -172,7 +172,7 @@
             <div>
               <div class="flex items-center justify-between gap-2">
                 <dt class="text-[11px] font-bold uppercase tracking-wide text-indigo-700 dark:text-indigo-300">
-                  {{ $type === 'deposit' ? 'Setoran Wajib' : ($type === 'withdrawal' ? 'Ditarik Wajib' : 'Saldo Akhir Wajib') }}
+                  {{ $type === 'deposit' ? 'Setoran Wajib' : ($type === 'withdrawal' ? 'Ditarik Wajib' : 'Saldo Wajib') }}
                 </dt>
                 <span class="inline-flex items-center rounded-md bg-indigo-100 dark:bg-indigo-900/60 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800 dark:text-indigo-200 shrink-0">
                   {{ $month ? $refMonthLabel : $statusLabel }}
@@ -215,7 +215,7 @@
                       <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Ditarik</span>
                     </div>
                     @if($wajibOutflowMom)
-                      <span class="font-bold shrink-0 {{ $wajibOutflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($wajibOutflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Penarikan Wajib {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                      <span class="font-bold shrink-0 {{ $wajibOutflowMom['is_down'] ? 'text-emerald-600 dark:text-emerald-400' : ($wajibOutflowMom['is_up'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Penarikan Wajib {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
                         {{ $wajibOutflowMom['is_up'] ? '↑' : ($wajibOutflowMom['is_down'] ? '↓' : '') }} {{ $wajibOutflowMom['percent_text'] }}
                       </span>
                     @endif
@@ -239,7 +239,7 @@
             <div>
               <div class="flex items-center justify-between gap-2">
                 <dt class="text-[11px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-                  {{ $type === 'deposit' ? 'Setoran Sukarela' : ($type === 'withdrawal' ? 'Ditarik Sukarela' : 'Saldo Akhir Sukarela') }}
+                  {{ $type === 'deposit' ? 'Setoran Sukarela' : ($type === 'withdrawal' ? 'Ditarik Sukarela' : 'Saldo SSR') }}
                 </dt>
                 <span class="inline-flex items-center rounded-md bg-emerald-100 dark:bg-emerald-900/60 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-200 shrink-0">
                   {{ $month ? $refMonthLabel : $statusLabel }}
@@ -282,7 +282,7 @@
                       <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Ditarik</span>
                     </div>
                     @if($sukarelaOutflowMom)
-                      <span class="font-bold shrink-0 {{ $sukarelaOutflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($sukarelaOutflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Penarikan Sukarela {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                      <span class="font-bold shrink-0 {{ $sukarelaOutflowMom['is_down'] ? 'text-emerald-600 dark:text-emerald-400' : ($sukarelaOutflowMom['is_up'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Penarikan Sukarela {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
                         {{ $sukarelaOutflowMom['is_up'] ? '↑' : ($sukarelaOutflowMom['is_down'] ? '↓' : '') }} {{ $sukarelaOutflowMom['percent_text'] }}
                       </span>
                     @endif
@@ -349,7 +349,7 @@
                       <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Total Ditarik</span>
                     </div>
                     @if($totalOutflowMom)
-                      <span class="font-bold shrink-0 {{ $totalOutflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($totalOutflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Total Penarikan {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                      <span class="font-bold shrink-0 {{ $totalOutflowMom['is_down'] ? 'text-emerald-600 dark:text-emerald-400' : ($totalOutflowMom['is_up'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Total Penarikan {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
                         {{ $totalOutflowMom['is_up'] ? '↑' : ($totalOutflowMom['is_down'] ? '↓' : '') }} {{ $totalOutflowMom['percent_text'] }}
                       </span>
                     @endif
@@ -414,7 +414,7 @@
                       <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Uang Keluar ({{ $debitCount }})</span>
                     </div>
                     @if($totalOutflowMom)
-                      <span class="font-bold shrink-0 {{ $totalOutflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($totalOutflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Uang Keluar {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                      <span class="font-bold shrink-0 {{ $totalOutflowMom['is_down'] ? 'text-emerald-600 dark:text-emerald-400' : ($totalOutflowMom['is_up'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Uang Keluar {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
                         {{ $totalOutflowMom['is_up'] ? '↑' : ($totalOutflowMom['is_down'] ? '↓' : '') }} {{ $totalOutflowMom['percent_text'] }}
                       </span>
                     @endif
