@@ -153,168 +153,281 @@
       @endif
 
       @php
-        $typeLabel = match($type) {
-            'deposit' => 'Setoran',
-            'withdrawal' => 'Penarikan',
-            default => 'Saldo Mutasi (Net)',
-        };
         $statusLabel = match($statusFilter) {
-            'pending' => '(Menunggu)',
-            'approved' => '(Disetujui)',
-            'rejected' => '(Ditolak)',
-            default => ($type === '' ? '(Disetujui)' : '(Semua Status)'),
+            'pending' => 'Menunggu',
+            'approved' => 'Disetujui',
+            'rejected' => 'Ditolak',
+            default => ($type === '' ? 'Disetujui' : 'Semua Status'),
         };
-        $periodLabel = $month ? \Carbon\Carbon::parse($month)->translatedFormat('F Y') : 'Semua Periode';
+        $periodLabel = $month ? \Carbon\Carbon::parse($month)->locale('id')->translatedFormat('F Y') : 'Semua Periode';
         $divLabel = $isDivisionScoped ? $adminDivisionName : ($selectedDivisionName ?? null);
+        $netPeriodCashFlow = $totalCredit - $totalDebit;
       @endphp
 
       <!-- 1. SUMMARY CARDS -->
       <div class="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         @if($activeTab === 'transactions')
-          <!-- 1. Saldo / Mutasi Wajib -->
+          <!-- 1. Saldo Akhir Wajib -->
           <div class="overflow-hidden rounded-xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/50 p-4 sm:p-5 shadow-xs flex flex-col justify-between">
             <div>
-              <div class="flex items-center justify-between gap-1">
-                <dt class="truncate text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                  Total {{ $type === 'deposit' ? 'Setoran Wajib' : ($type === 'withdrawal' ? 'Penarikan Wajib' : 'Saldo Wajib') }} {{ $statusLabel }}
+              <div class="flex items-center justify-between gap-2">
+                <dt class="text-[11px] font-bold uppercase tracking-wide text-indigo-700 dark:text-indigo-300">
+                  {{ $type === 'deposit' ? 'Setoran Wajib' : ($type === 'withdrawal' ? 'Ditarik Wajib' : 'Saldo Akhir Wajib') }}
                 </dt>
-                @if($month)
-                  <span class="inline-flex items-center rounded-md bg-indigo-100 dark:bg-indigo-900/60 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800 dark:text-indigo-300 shrink-0">
-                    {{ \Carbon\Carbon::parse($month)->translatedFormat('M Y') }}
-                  </span>
-                @endif
+                <span class="inline-flex items-center rounded-md bg-indigo-100 dark:bg-indigo-900/60 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800 dark:text-indigo-200 shrink-0">
+                  {{ $month ? $refMonthLabel : $statusLabel }}
+                </span>
               </div>
-              <dd class="mt-2 text-xl sm:text-2xl font-bold tracking-tight text-indigo-950 dark:text-indigo-100">
+              <dd class="mt-2 text-xl sm:text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
                 Rp {{ number_format($totalWajib, 0, ',', '.') }}
               </dd>
-              <!-- Value Masuk & Keluar Wajib (Stacked) -->
-              <div class="mt-2.5 space-y-1 text-xs">
-                <div class="flex items-center gap-1.5 font-bold text-emerald-600 dark:text-emerald-400">
-                  <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-600 text-white text-[9px] font-black shrink-0">↓</span>
-                  <span>+ Rp {{ number_format($wajibCredit, 0, ',', '.') }}</span>
+              @if($isBalanceMode && $wajibMom)
+                <div class="mt-1 flex items-center gap-1.5 text-xs" title="Selisih saldo akhir {{ $refMonthLabel }} dibanding {{ $prevMonthLabel }}: {{ $wajibMom['diff'] >= 0 ? '+' : '-' }}Rp {{ number_format($wajibMom['abs_diff'], 0, ',', '.') }}">
+                  <span class="font-bold {{ $wajibMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($wajibMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}">
+                    {{ $wajibMom['is_up'] ? '↑' : ($wajibMom['is_down'] ? '↓' : '') }} {{ $wajibMom['percent_text'] }}
+                  </span>
+                  <span class="text-gray-500 dark:text-gray-400">vs {{ $prevMonthLabel }}</span>
                 </div>
-                <div class="flex items-center gap-1.5 font-bold text-rose-600 dark:text-rose-400">
-                  <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-600 text-white text-[9px] font-black shrink-0">↑</span>
-                  <span>- Rp {{ number_format($wajibDebit, 0, ',', '.') }}</span>
+              @endif
+
+              <!-- Setoran (↑) & Ditarik (↓) -->
+              <div class="mt-3 pt-4 border-t border-indigo-200 dark:border-indigo-800/50 space-y-2.5 text-xs">
+                <div>
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-600 text-white text-[9px] font-black shrink-0">↑</span>
+                      <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Setoran Wajib</span>
+                    </div>
+                    @if($wajibInflowMom)
+                      <span class="font-bold shrink-0 {{ $wajibInflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($wajibInflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Setoran Wajib {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                        {{ $wajibInflowMom['is_up'] ? '↑' : ($wajibInflowMom['is_down'] ? '↓' : '') }} {{ $wajibInflowMom['percent_text'] }}
+                      </span>
+                    @endif
+                  </div>
+                  <div class="mt-1 text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                    + Rp {{ number_format($wajibCredit, 0, ',', '.') }}
+                  </div>
+                </div>
+                <div>
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-600 text-white text-[9px] font-black shrink-0">↓</span>
+                      <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Ditarik</span>
+                    </div>
+                    @if($wajibOutflowMom)
+                      <span class="font-bold shrink-0 {{ $wajibOutflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($wajibOutflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Penarikan Wajib {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                        {{ $wajibOutflowMom['is_up'] ? '↑' : ($wajibOutflowMom['is_down'] ? '↓' : '') }} {{ $wajibOutflowMom['percent_text'] }}
+                      </span>
+                    @endif
+                  </div>
+                  <div class="mt-1 text-sm font-bold text-rose-600 dark:text-rose-400">
+                    - Rp {{ number_format($wajibDebit, 0, ',', '.') }}
+                  </div>
                 </div>
               </div>
             </div>
-            <div class="mt-2 flex items-center gap-1.5 text-[11px] text-indigo-700/80 dark:text-indigo-300/80 truncate">
+            <div class="mt-3 flex items-center justify-between gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 truncate">
               <span>{{ $periodLabel }}</span>
               @if($divLabel)
-                <span>• Divisi {{ $divLabel }}</span>
+                <span class="shrink-0">• {{ $divLabel }}</span>
               @endif
             </div>
           </div>
 
-          <!-- 2. Saldo / Mutasi Sukarela -->
+          <!-- 2. Saldo Akhir Sukarela -->
           <div class="overflow-hidden rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 p-4 sm:p-5 shadow-xs flex flex-col justify-between">
             <div>
-              <div class="flex items-center justify-between gap-1">
-                <dt class="truncate text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                  Total {{ $type === 'deposit' ? 'Setoran Sukarela' : ($type === 'withdrawal' ? 'Penarikan Sukarela' : 'Saldo Sukarela') }} {{ $statusLabel }}
+              <div class="flex items-center justify-between gap-2">
+                <dt class="text-[11px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                  {{ $type === 'deposit' ? 'Setoran Sukarela' : ($type === 'withdrawal' ? 'Ditarik Sukarela' : 'Saldo Akhir Sukarela') }}
                 </dt>
-                @if($month)
-                  <span class="inline-flex items-center rounded-md bg-emerald-100 dark:bg-emerald-900/60 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300 shrink-0">
-                    {{ \Carbon\Carbon::parse($month)->translatedFormat('M Y') }}
-                  </span>
-                @endif
+                <span class="inline-flex items-center rounded-md bg-emerald-100 dark:bg-emerald-900/60 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-200 shrink-0">
+                  {{ $month ? $refMonthLabel : $statusLabel }}
+                </span>
               </div>
-              <dd class="mt-2 text-xl sm:text-2xl font-bold tracking-tight text-emerald-950 dark:text-emerald-100">
+              <dd class="mt-2 text-xl sm:text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
                 Rp {{ number_format($totalSukarela, 0, ',', '.') }}
               </dd>
-              <!-- Value Masuk & Keluar Sukarela (Stacked) -->
-              <div class="mt-2.5 space-y-1 text-xs">
-                <div class="flex items-center gap-1.5 font-bold text-emerald-600 dark:text-emerald-400">
-                  <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-600 text-white text-[9px] font-black shrink-0">↓</span>
-                  <span>+ Rp {{ number_format($sukarelaCredit, 0, ',', '.') }}</span>
+              @if($isBalanceMode && $sukarelaMom)
+                <div class="mt-1 flex items-center gap-1.5 text-xs" title="Selisih saldo akhir {{ $refMonthLabel }} dibanding {{ $prevMonthLabel }}: {{ $sukarelaMom['diff'] >= 0 ? '+' : '-' }}Rp {{ number_format($sukarelaMom['abs_diff'], 0, ',', '.') }}">
+                  <span class="font-bold {{ $sukarelaMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($sukarelaMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}">
+                    {{ $sukarelaMom['is_up'] ? '↑' : ($sukarelaMom['is_down'] ? '↓' : '') }} {{ $sukarelaMom['percent_text'] }}
+                  </span>
+                  <span class="text-gray-500 dark:text-gray-400">vs {{ $prevMonthLabel }}</span>
                 </div>
-                <div class="flex items-center gap-1.5 font-bold text-rose-600 dark:text-rose-400">
-                  <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-600 text-white text-[9px] font-black shrink-0">↑</span>
-                  <span>- Rp {{ number_format($sukarelaDebit, 0, ',', '.') }}</span>
+              @endif
+
+              <!-- Setoran (↑) & Ditarik (↓) -->
+              <div class="mt-3 pt-4 border-t border-emerald-200 dark:border-emerald-800/50 space-y-2.5 text-xs">
+                <div>
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-600 text-white text-[9px] font-black shrink-0">↑</span>
+                      <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Setoran Sukarela</span>
+                    </div>
+                    @if($sukarelaInflowMom)
+                      <span class="font-bold shrink-0 {{ $sukarelaInflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($sukarelaInflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Setoran Sukarela {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                        {{ $sukarelaInflowMom['is_up'] ? '↑' : ($sukarelaInflowMom['is_down'] ? '↓' : '') }} {{ $sukarelaInflowMom['percent_text'] }}
+                      </span>
+                    @endif
+                  </div>
+                  <div class="mt-1 text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                    + Rp {{ number_format($sukarelaCredit, 0, ',', '.') }}
+                  </div>
+                </div>
+                <div>
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-600 text-white text-[9px] font-black shrink-0">↓</span>
+                      <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Ditarik</span>
+                    </div>
+                    @if($sukarelaOutflowMom)
+                      <span class="font-bold shrink-0 {{ $sukarelaOutflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($sukarelaOutflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Penarikan Sukarela {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                        {{ $sukarelaOutflowMom['is_up'] ? '↑' : ($sukarelaOutflowMom['is_down'] ? '↓' : '') }} {{ $sukarelaOutflowMom['percent_text'] }}
+                      </span>
+                    @endif
+                  </div>
+                  <div class="mt-1 text-sm font-bold text-rose-600 dark:text-rose-400">
+                    - Rp {{ number_format($sukarelaDebit, 0, ',', '.') }}
+                  </div>
                 </div>
               </div>
             </div>
-            <div class="mt-2 flex items-center gap-1.5 text-[11px] text-emerald-700/80 dark:text-emerald-300/80 truncate">
+            <div class="mt-3 flex items-center justify-between gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 truncate">
               <span>{{ $periodLabel }}</span>
               @if($divLabel)
-                <span>• Divisi {{ $divLabel }}</span>
+                <span class="shrink-0">• {{ $divLabel }}</span>
               @endif
             </div>
           </div>
 
-          <!-- 3. Total Akumulasi Mutasi / Transaksi -->
+          <!-- 3. Saldo Total -->
           <div class="overflow-hidden rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/50 p-4 sm:p-5 shadow-xs flex flex-col justify-between">
             <div>
-              <div class="flex items-center justify-between gap-1">
-                <dt class="truncate text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+              <div class="flex items-center justify-between gap-2">
+                <dt class="text-[11px] font-bold uppercase tracking-wide text-sky-700 dark:text-sky-300">
                   {{ $type === 'deposit' ? 'Total Setoran (Kredit)' : ($type === 'withdrawal' ? 'Total Penarikan (Debit)' : 'Saldo Total') }}
                 </dt>
-                <span class="inline-flex items-center rounded-md bg-sky-100 dark:bg-sky-900/60 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:text-sky-300 shrink-0">
+                <span class="inline-flex items-center rounded-md bg-sky-100 dark:bg-sky-900/60 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:text-sky-200 shrink-0">
                   {{ $filteredTransactionsCount }} Data
                 </span>
               </div>
-              <dd class="mt-2 text-xl sm:text-2xl font-bold tracking-tight text-sky-950 dark:text-sky-100">
+              <dd class="mt-2 text-xl sm:text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
                 Rp {{ number_format($totalMutasiAmount, 0, ',', '.') }}
               </dd>
-              <!-- Value Masuk & Keluar Total (Wajib + Sukarela Stacked) -->
-              <div class="mt-2.5 space-y-1 text-xs">
-                <div class="flex items-center gap-1.5 font-bold text-emerald-600 dark:text-emerald-400">
-                  <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-600 text-white text-[9px] font-black shrink-0">↓</span>
-                  <span>+ Rp {{ number_format($totalCredit, 0, ',', '.') }}</span>
+              @if($isBalanceMode && $totalSaldoMom)
+                <div class="mt-1 flex items-center gap-1.5 text-xs" title="Selisih saldo total {{ $refMonthLabel }} dibanding {{ $prevMonthLabel }}: {{ $totalSaldoMom['diff'] >= 0 ? '+' : '-' }}Rp {{ number_format($totalSaldoMom['abs_diff'], 0, ',', '.') }}">
+                  <span class="font-bold {{ $totalSaldoMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($totalSaldoMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}">
+                    {{ $totalSaldoMom['is_up'] ? '↑' : ($totalSaldoMom['is_down'] ? '↓' : '') }} {{ $totalSaldoMom['percent_text'] }}
+                  </span>
+                  <span class="text-gray-500 dark:text-gray-400">vs {{ $prevMonthLabel }}</span>
                 </div>
-                <div class="flex items-center gap-1.5 font-bold text-rose-600 dark:text-rose-400">
-                  <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-600 text-white text-[9px] font-black shrink-0">↑</span>
-                  <span>- Rp {{ number_format($totalDebit, 0, ',', '.') }}</span>
+              @endif
+
+              <!-- Total Setoran (↑) & Total Ditarik (↓) -->
+              <div class="mt-3 pt-4 border-t border-sky-200 dark:border-sky-800/50 space-y-2.5 text-xs">
+                <div>
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-600 text-white text-[9px] font-black shrink-0">↑</span>
+                      <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Total Setoran</span>
+                    </div>
+                    @if($totalInflowMom)
+                      <span class="font-bold shrink-0 {{ $totalInflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($totalInflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Total Setoran {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                        {{ $totalInflowMom['is_up'] ? '↑' : ($totalInflowMom['is_down'] ? '↓' : '') }} {{ $totalInflowMom['percent_text'] }}
+                      </span>
+                    @endif
+                  </div>
+                  <div class="mt-1 text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                    + Rp {{ number_format($totalCredit, 0, ',', '.') }}
+                  </div>
+                </div>
+                <div>
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-600 text-white text-[9px] font-black shrink-0">↓</span>
+                      <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Total Ditarik</span>
+                    </div>
+                    @if($totalOutflowMom)
+                      <span class="font-bold shrink-0 {{ $totalOutflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($totalOutflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Total Penarikan {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                        {{ $totalOutflowMom['is_up'] ? '↑' : ($totalOutflowMom['is_down'] ? '↓' : '') }} {{ $totalOutflowMom['percent_text'] }}
+                      </span>
+                    @endif
+                  </div>
+                  <div class="mt-1 text-sm font-bold text-rose-600 dark:text-rose-400">
+                    - Rp {{ number_format($totalDebit, 0, ',', '.') }}
+                  </div>
                 </div>
               </div>
             </div>
-            <div class="mt-2 text-[11px] text-sky-700/80 dark:text-sky-300/80 truncate">
-              {{ $filteredTransactionsCount }} Transaksi Sesuai Filter
+            <div class="mt-3 flex items-center justify-between gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 truncate">
+              <span>{{ $periodLabel }}</span>
+              <span class="shrink-0">{{ $filteredTransactionsCount }} Tx</span>
             </div>
           </div>
 
-          <!-- 4. Ringkasan Arus Kas (Debit & Kredit / Masuk & Keluar) -->
+          <!-- 4. Arus Kas (Simpel Fintech Layout - Tanpa Card di Dalam Card) -->
           <div class="overflow-hidden rounded-xl bg-purple-50/80 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800/50 p-4 sm:p-5 shadow-xs flex flex-col justify-between">
             <div>
-              <div class="flex items-center justify-between gap-1">
-                <dt class="truncate text-xs font-semibold uppercase tracking-wider text-purple-600 dark:text-purple-400 flex items-center gap-1.5">
-                  <x-heroicon-o-arrows-right-left class="h-4 w-4" />
-                  <span>Arus Kas (Masuk & Keluar)</span>
+              <div class="flex items-center justify-between gap-2">
+                <dt class="text-[11px] font-bold uppercase tracking-wide text-purple-700 dark:text-purple-300">
+                  Arus Kas
                 </dt>
-                @if($statusFilter)
-                  <span class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold {{ $statusFilter === 'approved' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300' : ($statusFilter === 'pending' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300' : 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-300') }} shrink-0">
-                    {{ ucfirst($statusFilter) }}
-                  </span>
-                @endif
+                <span class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold shrink-0 {{ $netPeriodCashFlow >= 0 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200' : 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200' }}">
+                  {{ $netPeriodCashFlow >= 0 ? 'Surplus' : 'Defisit' }}
+                </span>
               </div>
-
-              <div class="space-y-1.5 mt-2.5">
-                <!-- Value Masuk / Kredit (Deposit) -->
-                <div class="flex items-center gap-2.5 p-2 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60">
-                  <span class="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white text-[11px] font-black shrink-0 shadow-xs">
-                    ↓
+              <dd class="mt-2 text-xl sm:text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
+                {{ $netPeriodCashFlow >= 0 ? '+' : '-' }} Rp {{ number_format(abs($netPeriodCashFlow), 0, ',', '.') }}
+              </dd>
+              @if($netFlowMom)
+                <div class="mt-1 flex items-center gap-1.5 text-xs" title="Net Arus Kas {{ $refMonthLabel }} dibanding {{ $prevMonthLabel }}">
+                  <span class="font-bold {{ $netFlowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($netFlowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}">
+                    {{ $netFlowMom['is_up'] ? '↑' : ($netFlowMom['is_down'] ? '↓' : '') }} {{ $netFlowMom['percent_text'] }}
                   </span>
-                  <span class="text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 tracking-tight">
-                    + Rp {{ number_format($totalCredit, 0, ',', '.') }}
-                  </span>
+                  <span class="text-gray-500 dark:text-gray-400">vs {{ $prevMonthLabel }}</span>
                 </div>
+              @endif
 
-                <!-- Value Keluar / Debit (Withdrawal) -->
-                <div class="flex items-center gap-2.5 p-2 rounded-lg bg-rose-50/80 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60">
-                  <span class="flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-white text-[11px] font-black shrink-0 shadow-xs">
-                    ↑
-                  </span>
-                  <span class="text-sm sm:text-base font-black text-rose-600 dark:text-rose-400 tracking-tight">
+              <!-- Uang Masuk (↑) & Uang Keluar (↓) -->
+              <div class="mt-3 pt-4 border-t border-purple-200 dark:border-purple-800/50 space-y-2.5 text-xs">
+                <div>
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-600 text-white text-[9px] font-black shrink-0">↑</span>
+                      <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Uang Masuk ({{ $creditCount }})</span>
+                    </div>
+                    @if($totalInflowMom)
+                      <span class="font-bold shrink-0 {{ $totalInflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($totalInflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Uang Masuk {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                        {{ $totalInflowMom['is_up'] ? '↑' : ($totalInflowMom['is_down'] ? '↓' : '') }} {{ $totalInflowMom['percent_text'] }}
+                      </span>
+                    @endif
+                  </div>
+                  <div class="mt-1 text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                    + Rp {{ number_format($totalCredit, 0, ',', '.') }}
+                  </div>
+                </div>
+                <div>
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-600 text-white text-[9px] font-black shrink-0">↓</span>
+                      <span class="font-medium text-gray-600 dark:text-gray-300 truncate">Uang Keluar ({{ $debitCount }})</span>
+                    </div>
+                    @if($totalOutflowMom)
+                      <span class="font-bold shrink-0 {{ $totalOutflowMom['is_up'] ? 'text-emerald-600 dark:text-emerald-400' : ($totalOutflowMom['is_down'] ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500 dark:text-gray-400') }}" title="Uang Keluar {{ $refMonthLabel }} vs {{ $prevMonthLabel }}">
+                        {{ $totalOutflowMom['is_up'] ? '↑' : ($totalOutflowMom['is_down'] ? '↓' : '') }} {{ $totalOutflowMom['percent_text'] }}
+                      </span>
+                    @endif
+                  </div>
+                  <div class="mt-1 text-sm font-bold text-rose-600 dark:text-rose-400">
                     - Rp {{ number_format($totalDebit, 0, ',', '.') }}
-                  </span>
+                  </div>
                 </div>
               </div>
             </div>
-
-            <div class="mt-2 flex items-center justify-between text-[11px] text-purple-700/80 dark:text-purple-300/80 truncate">
-              <span>{{ $periodLabel }}</span>
-              <span>{{ $creditCount + $debitCount }} Total Mutasi</span>
+            <div class="mt-3 flex items-center justify-between gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 truncate">
+              <span>{{ $periodLabel }}@if($divLabel) • {{ $divLabel }}@endif</span>
+              <span class="shrink-0">{{ $creditCount + $debitCount }} Mutasi</span>
             </div>
           </div>
         @else

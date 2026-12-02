@@ -131,5 +131,78 @@ class SyirkahSummaryFilteringTest extends TestCase
 
         $component->assertFileDownloaded();
     }
+
+    public function test_fintech_mom_ending_balance_and_inflow_outflow_percentages(): void
+    {
+        $ownerUser = User::factory()->create(['group' => 'owner']);
+        $div = Division::create(['name' => 'Divisi Digital']);
+        $emp = User::factory()->create(['group' => 'user', 'division_id' => $div->id]);
+
+        $saving = Saving::create([
+            'savings_name' => 'Program Syirkah Pokok',
+            'mandatory_savings' => 50000,
+            'secondary_savings' => 50000,
+        ]);
+
+        // July 2026: Deposit +500.000 Wajib, +200.000 Sukarela -> Ending Balance = 700.000
+        SavingTransaction::create([
+            'user_id' => $emp->id,
+            'savings_id' => $saving->id,
+            'transaction_type' => 'deposit',
+            'mandatory_amount' => 500000,
+            'secondary_amount' => 200000,
+            'status' => 'approved',
+            'created_at' => '2026-07-10 10:00:00',
+        ]);
+
+        // August 2026: Deposit +100.000 Wajib, +50.000 Sukarela
+        // Withdrawal -150.000 Sukarela -> Net August: Wajib +100.000 (UP +20%), Sukarela -100.000 (DOWN -50%), Total: 700.000 (FLAT 0%)
+        SavingTransaction::create([
+            'user_id' => $emp->id,
+            'savings_id' => $saving->id,
+            'transaction_type' => 'deposit',
+            'mandatory_amount' => 100000,
+            'secondary_amount' => 50000,
+            'status' => 'approved',
+            'created_at' => '2026-08-12 10:00:00',
+        ]);
+
+        SavingTransaction::create([
+            'user_id' => $emp->id,
+            'savings_id' => $saving->id,
+            'transaction_type' => 'withdrawal',
+            'mandatory_amount' => 0,
+            'secondary_amount' => 150000,
+            'status' => 'approved',
+            'created_at' => '2026-08-20 10:00:00',
+        ]);
+
+        $this->actingAs($ownerUser);
+
+        // Check August 2026 Balance Mode vs July 2026
+        Livewire::test(SavingTransactionComponent::class)
+            ->set('activeTab', 'transactions')
+            ->set('month', '2026-08')
+            ->assertViewHas('isBalanceMode', true)
+            ->assertViewHas('totalWajib', 600000.0)
+            ->assertViewHas('totalSukarela', 100000.0)
+            ->assertViewHas('totalMutasiAmount', 700000.0)
+            ->assertViewHas('wajibMom', fn($mom) => $mom['is_up'] === true && (float) $mom['diff'] === 100000.0 && $mom['percent_text'] === '+20,0%')
+            ->assertViewHas('sukarelaMom', fn($mom) => $mom['is_down'] === true && (float) $mom['diff'] === -100000.0 && $mom['percent_text'] === '-50,0%')
+            ->assertViewHas('totalSaldoMom', fn($mom) => $mom['direction'] === 'flat' && (float) $mom['diff'] === 0.0 && $mom['percent_text'] === '0%')
+            ->assertViewHas('wajibInflowMom', fn($mom) => $mom['is_down'] === true && $mom['percent_text'] === '-80,0%')
+            ->assertViewHas('sukarelaOutflowMom', fn($mom) => $mom['is_up'] === true && $mom['percent_text'] === '+100%')
+            ->assertViewHas('netFlowMom', fn($mom) => $mom['is_down'] === true && $mom['percent_text'] === '-100,0%')
+            ->assertSee('Saldo Akhir Wajib')
+            ->assertSee('Saldo Akhir Sukarela')
+            ->assertSee('Saldo Total')
+            ->assertSee('Arus Kas')
+            ->assertSee('Setoran Wajib')
+            ->assertSee('Setoran Sukarela')
+            ->assertSee('Ditarik')
+            ->assertSee('Uang Masuk')
+            ->assertSee('Uang Keluar')
+            ->assertDontSee('Monitoring Rekening Bank');
+    }
 }
 

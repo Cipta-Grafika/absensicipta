@@ -1133,6 +1133,66 @@ class SavingTransactionComponent extends Component
         $this->dispatch('notify', 'Data pengajuan penarikan berhasil dihapus.');
     }
 
+    private function buildMomTrend(float $current, float $previous, string $refLabel, string $prevLabel): array
+    {
+        $diff = $current - $previous;
+        $absDiff = abs($diff);
+        $isUp = $diff > 0.009;
+        $isDown = $diff < -0.009;
+        $direction = $isUp ? 'up' : ($isDown ? 'down' : 'flat');
+
+        if (abs($previous) > 0.009) {
+            $percent = ($diff / abs($previous)) * 100;
+            $percentText = ($percent > 0 ? '+' : '') . number_format($percent, 1, ',', '.') . '%';
+        } elseif ($isUp) {
+            $percentText = '+100%';
+        } elseif ($isDown) {
+            $percentText = '-100%';
+        } else {
+            $percentText = '0%';
+        }
+
+        return [
+            'current' => $current,
+            'previous' => $previous,
+            'diff' => $diff,
+            'abs_diff' => $absDiff,
+            'direction' => $direction,
+            'is_up' => $isUp,
+            'is_down' => $isDown,
+            'percent_text' => $percentText,
+            'ref_label' => $refLabel,
+            'prev_label' => $prevLabel,
+        ];
+    }
+
+    private function buildScopedBaseTransactionsQuery()
+    {
+        $query = SavingTransaction::whereHas('user', fn($q) => $q->onlyEmployee());
+        $query = $this->applyDivisionScope($query, 'user');
+
+        if ($this->search) {
+            $search = $this->search;
+            $query->where(function ($q) use ($search) {
+                $q->whereHas('user', function ($subQ) use ($search) {
+                    $subQ->where('name', 'like', '%' . $search . '%')
+                         ->orWhere('nip', 'like', '%' . $search . '%');
+                })
+                ->orWhereHas('masterSaving', function ($subQ) use ($search) {
+                    $subQ->where('savings_name', 'like', '%' . $search . '%');
+                });
+            });
+        }
+
+        if ($this->division) {
+            $query->whereHas('user', function ($q) {
+                $q->where('division_id', $this->division);
+            });
+        }
+
+        return $query;
+    }
+
     /* =========================================================================
      * QUERIES & DATA RENDERING
      * ========================================================================= */
@@ -1269,59 +1329,124 @@ class SavingTransactionComponent extends Component
         $txStatsQuery = $this->buildTransactionsQuery();
         $filteredTransactionsCount = (clone $txStatsQuery)->count();
 
+        $isBalanceMode = ($this->type === '' && in_array($this->statusFilter, ['', 'approved'], true));
+
+        // Reference Month & Previous Month for Saldo Akhir (Ending Balance) MoM Comparison
+        $refMonthDate = Carbon::now()->startOfMonth();
+        if ($this->month) {
+            try {
+                $refMonthDate = Carbon::parse($this->month)->startOfMonth();
+            } catch (\Exception $e) {}
+        }
+        $refMonthEnd = $refMonthDate->copy()->endOfMonth();
+        $prevMonthDate = $refMonthDate->copy()->subMonthNoOverflow();
+        $prevMonthEnd = $prevMonthDate->copy()->endOfMonth();
+        $refMonthLabel = $refMonthDate->copy()->locale('id')->translatedFormat('M Y');
+        $prevMonthLabel = $prevMonthDate->copy()->locale('id')->translatedFormat('M Y');
+
+        $scopedBaseQuery = $this->buildScopedBaseTransactionsQuery();
+        $refStartStr = $refMonthDate->copy()->startOfMonth()->format('Y-m-d H:i:s');
+        $refEndStr = $refMonthEnd->format('Y-m-d H:i:s');
+        $prevStartStr = $prevMonthDate->copy()->startOfMonth()->format('Y-m-d H:i:s');
+        $prevEndStr = $prevMonthEnd->format('Y-m-d H:i:s');
+
+        $balanceAgg = (clone $scopedBaseQuery)
+            ->where('status', 'approved')
+            ->selectRaw("
+                SUM(CASE WHEN transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as all_dep_man,
+                SUM(CASE WHEN transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as all_wd_man,
+                SUM(CASE WHEN transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as all_dep_sec,
+                SUM(CASE WHEN transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as all_wd_sec,
+                SUM(CASE WHEN created_at <= ? AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as ref_dep_man,
+                SUM(CASE WHEN created_at <= ? AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as ref_wd_man,
+                SUM(CASE WHEN created_at <= ? AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as ref_dep_sec,
+                SUM(CASE WHEN created_at <= ? AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as ref_wd_sec,
+                SUM(CASE WHEN created_at <= ? AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as prev_dep_man,
+                SUM(CASE WHEN created_at <= ? AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as prev_wd_man,
+                SUM(CASE WHEN created_at <= ? AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as prev_dep_sec,
+                SUM(CASE WHEN created_at <= ? AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as prev_wd_sec,
+                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as ref_in_man,
+                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as ref_out_man,
+                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as ref_in_sec,
+                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as ref_out_sec,
+                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as prev_in_man,
+                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as prev_out_man,
+                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as prev_in_sec,
+                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as prev_out_sec
+            ", [
+                $refEndStr, $refEndStr, $refEndStr, $refEndStr,
+                $prevEndStr, $prevEndStr, $prevEndStr, $prevEndStr,
+                $refStartStr, $refEndStr, $refStartStr, $refEndStr,
+                $refStartStr, $refEndStr, $refStartStr, $refEndStr,
+                $prevStartStr, $prevEndStr, $prevStartStr, $prevEndStr,
+                $prevStartStr, $prevEndStr, $prevStartStr, $prevEndStr,
+            ])
+            ->first();
+
+        $allWajib = max(0.0, (float) ($balanceAgg->all_dep_man ?? 0) - (float) ($balanceAgg->all_wd_man ?? 0));
+        $allSukarela = max(0.0, (float) ($balanceAgg->all_dep_sec ?? 0) - (float) ($balanceAgg->all_wd_sec ?? 0));
+
+        $refWajib = max(0.0, (float) ($balanceAgg->ref_dep_man ?? 0) - (float) ($balanceAgg->ref_wd_man ?? 0));
+        $refSukarela = max(0.0, (float) ($balanceAgg->ref_dep_sec ?? 0) - (float) ($balanceAgg->ref_wd_sec ?? 0));
+        $refTotalSaldo = $refWajib + $refSukarela;
+
+        $prevWajib = max(0.0, (float) ($balanceAgg->prev_dep_man ?? 0) - (float) ($balanceAgg->prev_wd_man ?? 0));
+        $prevSukarela = max(0.0, (float) ($balanceAgg->prev_dep_sec ?? 0) - (float) ($balanceAgg->prev_wd_sec ?? 0));
+        $prevTotalSaldo = $prevWajib + $prevSukarela;
+
+        // Monthly inflow / outflow MoM trends (Reference Month vs Previous Month)
+        $refInMan = (float) ($balanceAgg->ref_in_man ?? 0);
+        $prevInMan = (float) ($balanceAgg->prev_in_man ?? 0);
+        $refOutMan = (float) ($balanceAgg->ref_out_man ?? 0);
+        $prevOutMan = (float) ($balanceAgg->prev_out_man ?? 0);
+
+        $refInSec = (float) ($balanceAgg->ref_in_sec ?? 0);
+        $prevInSec = (float) ($balanceAgg->prev_in_sec ?? 0);
+        $refOutSec = (float) ($balanceAgg->ref_out_sec ?? 0);
+        $prevOutSec = (float) ($balanceAgg->prev_out_sec ?? 0);
+
+        $refInTotal = $refInMan + $refInSec;
+        $prevInTotal = $prevInMan + $prevInSec;
+        $refOutTotal = $refOutMan + $refOutSec;
+        $prevOutTotal = $prevOutMan + $prevOutSec;
+
+        $wajibInflowMom = $this->buildMomTrend($refInMan, $prevInMan, $refMonthLabel, $prevMonthLabel);
+        $wajibOutflowMom = $this->buildMomTrend($refOutMan, $prevOutMan, $refMonthLabel, $prevMonthLabel);
+        $sukarelaInflowMom = $this->buildMomTrend($refInSec, $prevInSec, $refMonthLabel, $prevMonthLabel);
+        $sukarelaOutflowMom = $this->buildMomTrend($refOutSec, $prevOutSec, $refMonthLabel, $prevMonthLabel);
+        $totalInflowMom = $this->buildMomTrend($refInTotal, $prevInTotal, $refMonthLabel, $prevMonthLabel);
+        $totalOutflowMom = $this->buildMomTrend($refOutTotal, $prevOutTotal, $refMonthLabel, $prevMonthLabel);
+        $netFlowMom = $this->buildMomTrend($refInTotal - $refOutTotal, $prevInTotal - $prevOutTotal, $refMonthLabel, $prevMonthLabel);
+
+        $wajibMom = null;
+        $sukarelaMom = null;
+        $totalSaldoMom = null;
+
         // Calculate Wajib, Sukarela, and Total based on current filters
-        if ($this->type === 'deposit') {
+        if ($this->type === 'deposit' || $this->type === 'withdrawal') {
             $totalWajib = (float) (clone $txStatsQuery)->sum('mandatory_amount');
             $totalSukarela = (float) (clone $txStatsQuery)->sum('secondary_amount');
             $totalMutasiAmount = $totalWajib + $totalSukarela;
-        } elseif ($this->type === 'withdrawal') {
+        } elseif ($this->statusFilter && $this->statusFilter !== 'approved') {
+            // When explicitly viewing pending or rejected across all types, sum the exact transaction nominals
             $totalWajib = (float) (clone $txStatsQuery)->sum('mandatory_amount');
             $totalSukarela = (float) (clone $txStatsQuery)->sum('secondary_amount');
             $totalMutasiAmount = $totalWajib + $totalSukarela;
         } else {
-            // All types (deposit & withdrawal)
-            if ($this->statusFilter && $this->statusFilter !== 'approved') {
-                // When explicitly viewing pending or rejected across all types, sum the exact transaction nominals
-                $totalWajib = (float) (clone $txStatsQuery)->sum('mandatory_amount');
-                $totalSukarela = (float) (clone $txStatsQuery)->sum('secondary_amount');
-                $totalMutasiAmount = $totalWajib + $totalSukarela;
-            } else {
-                // If viewing approved (or all status without explicit non-approved filter):
-                // Net Saldo / Mutasi: Total Deposit - Total Withdrawal
-                if (!$this->statusFilter) {
-                    $depWajib = (float) (clone $txStatsQuery)->where('status', 'approved')->where('transaction_type', 'deposit')->sum('mandatory_amount');
-                    $withdWajib = (float) (clone $txStatsQuery)->where('status', 'approved')->where('transaction_type', 'withdrawal')->sum('mandatory_amount');
-                    $depSukarela = (float) (clone $txStatsQuery)->where('status', 'approved')->where('transaction_type', 'deposit')->sum('secondary_amount');
-                    $withdSukarela = (float) (clone $txStatsQuery)->where('status', 'approved')->where('transaction_type', 'withdrawal')->sum('secondary_amount');
-                } else {
-                    $depWajib = (float) (clone $txStatsQuery)->where('transaction_type', 'deposit')->sum('mandatory_amount');
-                    $withdWajib = (float) (clone $txStatsQuery)->where('transaction_type', 'withdrawal')->sum('mandatory_amount');
-                    $depSukarela = (float) (clone $txStatsQuery)->where('transaction_type', 'deposit')->sum('secondary_amount');
-                    $withdSukarela = (float) (clone $txStatsQuery)->where('transaction_type', 'withdrawal')->sum('secondary_amount');
-                }
+            // Balance Monitoring Mode:
+            // When month is selected, show cumulative Ending Balance (Saldo Akhir) up to that month;
+            // otherwise show current live cumulative Ending Balance across all periods.
+            $totalWajib = $this->month ? $refWajib : $allWajib;
+            $totalSukarela = $this->month ? $refSukarela : $allSukarela;
+            $totalMutasiAmount = $totalWajib + $totalSukarela;
 
-                $totalWajib = max(0.0, $depWajib - $withdWajib);
-                $totalSukarela = max(0.0, $depSukarela - $withdSukarela);
-                $totalMutasiAmount = $totalWajib + $totalSukarela;
-            }
+            $wajibMom = $this->buildMomTrend($refWajib, $prevWajib, $refMonthLabel, $prevMonthLabel);
+            $sukarelaMom = $this->buildMomTrend($refSukarela, $prevSukarela, $refMonthLabel, $prevMonthLabel);
+            $totalSaldoMom = $this->buildMomTrend($refTotalSaldo, $prevTotalSaldo, $refMonthLabel, $prevMonthLabel);
         }
 
         // Status Breakdown for Transactions (Scoped to month, type, division, search)
-        $txFilterWithoutStatus = SavingTransaction::whereHas('user', fn($q) => $q->onlyEmployee());
-        $txFilterWithoutStatus = $this->applyDivisionScope($txFilterWithoutStatus, 'user');
-
-        if ($this->search) {
-            $search = $this->search;
-            $txFilterWithoutStatus->where(function($q) use ($search) {
-                $q->whereHas('user', function($subQ) use ($search) {
-                    $subQ->where('name', 'like', '%' . $search . '%')
-                         ->orWhere('nip', 'like', '%' . $search . '%');
-                })
-                ->orWhereHas('masterSaving', function($subQ) use ($search) {
-                    $subQ->where('savings_name', 'like', '%' . $search . '%');
-                });
-            });
-        }
+        $txFilterWithoutStatus = clone $scopedBaseQuery;
 
         if ($this->month) {
             try {
@@ -1333,12 +1458,6 @@ class SavingTransactionComponent extends Component
 
         if ($this->type) {
             $txFilterWithoutStatus->where('transaction_type', $this->type);
-        }
-
-        if ($this->division) {
-            $txFilterWithoutStatus->whereHas('user', function($q) {
-                $q->where('division_id', $this->division);
-            });
         }
 
         $pendingCount = (clone $txFilterWithoutStatus)->where('status', 'pending')->count();
@@ -1437,6 +1556,19 @@ class SavingTransactionComponent extends Component
             'totalWajib' => $totalWajib,
             'totalSukarela' => $totalSukarela,
             'totalMutasiAmount' => $totalMutasiAmount,
+            'isBalanceMode' => $isBalanceMode,
+            'wajibMom' => $wajibMom,
+            'sukarelaMom' => $sukarelaMom,
+            'totalSaldoMom' => $totalSaldoMom,
+            'wajibInflowMom' => $wajibInflowMom,
+            'wajibOutflowMom' => $wajibOutflowMom,
+            'sukarelaInflowMom' => $sukarelaInflowMom,
+            'sukarelaOutflowMom' => $sukarelaOutflowMom,
+            'totalInflowMom' => $totalInflowMom,
+            'totalOutflowMom' => $totalOutflowMom,
+            'netFlowMom' => $netFlowMom,
+            'refMonthLabel' => $refMonthLabel,
+            'prevMonthLabel' => $prevMonthLabel,
             'wajibCredit' => $wajibCredit,
             'wajibDebit' => $wajibDebit,
             'sukarelaCredit' => $sukarelaCredit,
