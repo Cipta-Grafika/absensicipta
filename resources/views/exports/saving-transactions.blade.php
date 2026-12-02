@@ -46,7 +46,7 @@
       TOTAL SALDO SUKARELA
     </th>
     <th colspan="4" style="background-color: #075985; color: #ffffff; font-weight: bold; text-align: center; font-size: 11pt;">
-      TOTAL MUTASI (NET)
+      SALDO TOTAL
     </th>
     <th colspan="4" style="background-color: #6b21a8; color: #ffffff; font-weight: bold; text-align: center; font-size: 11pt;">
       ARUS KAS KESELURUHAN

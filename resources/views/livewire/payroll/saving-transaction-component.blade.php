@@ -248,7 +248,7 @@
             <div>
               <div class="flex items-center justify-between gap-1">
                 <dt class="truncate text-xs font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
-                  {{ $type === 'deposit' ? 'Total Setoran (Kredit)' : ($type === 'withdrawal' ? 'Total Penarikan (Debit)' : 'Total Mutasi (Net)') }}
+                  {{ $type === 'deposit' ? 'Total Setoran (Kredit)' : ($type === 'withdrawal' ? 'Total Penarikan (Debit)' : 'Saldo Total') }}
                 </dt>
                 <span class="inline-flex items-center rounded-md bg-sky-100 dark:bg-sky-900/60 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:text-sky-300 shrink-0">
                   {{ $filteredTransactionsCount }} Data
