@@ -50,6 +50,41 @@ class Loan extends Model
         'syirkah_destination' => 'string',
     ];
 
+    public function scopeInvolvingSyirkah($query)
+    {
+        $syirkahDisbursementTypes = [
+            'syirkah_pool',
+            'syirkah_pool_secondary',
+            'syirkah_pool_mandatory',
+            'syirkah_mandatory',
+            'syirkah_secondary',
+            'syirkah_all',
+        ];
+
+        $syirkahDestTypes = [
+            'syirkah_pool',
+            'syirkah_pool_secondary',
+            'syirkah_pool_mandatory',
+            'syirkah_mandatory',
+            'syirkah_secondary',
+            'syirkah_personal_mandatory',
+            'syirkah_personal_secondary',
+        ];
+
+        $syirkahPayTypes = [
+            'syirkah_mandatory',
+            'syirkah_secondary',
+            'syirkah_all',
+        ];
+
+        return $query->where(function ($q) use ($syirkahDisbursementTypes, $syirkahDestTypes, $syirkahPayTypes) {
+            $q->whereIn('disbursement_source', $syirkahDisbursementTypes)
+              ->orWhereIn('syirkah_destination', $syirkahDestTypes)
+              ->orWhereIn('payment_source', $syirkahPayTypes)
+              ->orWhereNotNull('saving_transaction_id');
+        });
+    }
+
     public function getPaymentSourceLabelAttribute(): string
     {
         return match ($this->payment_source) {

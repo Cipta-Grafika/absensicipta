@@ -48,7 +48,10 @@ class LoanService
                             default => 'Setoran Tabungan Syirkah SSR Pribadi (' . ($loan->description ?: 'Pinjaman') . ') via Payroll ' . ($inst->payroll?->period_month ?? ''),
                         };
 
-                        if (!$inst->saving_transaction_id || !SavingTransaction::where('id', $inst->saving_transaction_id)->exists()) {
+                        $tx = $inst->saving_transaction_id ? SavingTransaction::find($inst->saving_transaction_id) : null;
+                        $instPeriodMonth = $inst->payroll?->period_month;
+
+                        if (!$tx) {
                             $tx = SavingTransaction::create([
                                 'user_id' => $loan->user_id,
                                 'savings_id' => $savingProgram->id,
@@ -56,7 +59,7 @@ class LoanService
                                 'mandatory_amount' => $mandAmount,
                                 'secondary_amount' => $secAmount,
                                 'status' => 'approved',
-                                'period_month' => $inst->payroll?->period_month ?? now()->format('Y-m'),
+                                'period_month' => $instPeriodMonth ?? now()->format('Y-m'),
                                 'reference_type' => 'loan_installment',
                                 'reference_id' => $inst->id,
                                 'description' => trim($desc),
@@ -65,6 +68,8 @@ class LoanService
                             ]);
                             $inst->update(['saving_transaction_id' => $tx->id]);
                             $affectedUser = true;
+                        } elseif ($instPeriodMonth && $tx->period_month !== $instPeriodMonth) {
+                            $tx->update(['period_month' => $instPeriodMonth]);
                         }
                     } elseif ($isPoolDest) {
                         $mandAmount = ($loan->syirkah_destination === 'syirkah_pool_mandatory') ? (float) $inst->amount_paid : 0.0;
@@ -74,7 +79,10 @@ class LoanService
                             default => 'Pengembalian Kas Talangan Syirkah Sukarela (' . ($loan->description ?: 'Pinjaman') . ') via Payroll ' . ($inst->payroll?->period_month ?? ''),
                         };
 
-                        if (!$inst->saving_transaction_id || !SavingTransaction::where('id', $inst->saving_transaction_id)->exists()) {
+                        $tx = $inst->saving_transaction_id ? SavingTransaction::find($inst->saving_transaction_id) : null;
+                        $instPeriodMonth = $inst->payroll?->period_month;
+
+                        if (!$tx) {
                             $tx = SavingTransaction::create([
                                 'user_id' => $loan->user_id,
                                 'savings_id' => $savingProgram->id,
@@ -82,7 +90,7 @@ class LoanService
                                 'mandatory_amount' => $mandAmount,
                                 'secondary_amount' => $secAmount,
                                 'status' => 'approved',
-                                'period_month' => $inst->payroll?->period_month ?? now()->format('Y-m'),
+                                'period_month' => $instPeriodMonth ?? now()->format('Y-m'),
                                 'reference_type' => 'loan_installment_pool',
                                 'reference_id' => $inst->id,
                                 'description' => trim($desc),
@@ -91,6 +99,8 @@ class LoanService
                             ]);
                             $inst->update(['saving_transaction_id' => $tx->id]);
                             $affectedUser = true;
+                        } elseif ($instPeriodMonth && $tx->period_month !== $instPeriodMonth) {
+                            $tx->update(['period_month' => $instPeriodMonth]);
                         }
                     } elseif ($inst->saving_transaction_id) {
                         SavingTransaction::where('id', $inst->saving_transaction_id)->delete();
@@ -316,13 +326,23 @@ class LoanService
             // 2. Standardize pool installment deposits
             $orphanInstallments = SavingTransaction::whereIn('reference_type', ['loan_installment_pool', 'loan_installment'])->get();
             foreach ($orphanInstallments as $tx) {
-                $inst = LoanInstallment::with('loan')->find($tx->reference_id);
+                $inst = LoanInstallment::with(['loan', 'payroll'])->find($tx->reference_id);
                 if (!$inst || !$inst->loan) {
                     $affectedUserIds[] = $tx->user_id;
                     $tx->delete();
-                } elseif (in_array($inst->loan->syirkah_destination, $poolDestinationTypes) && $tx->reference_type !== 'loan_installment_pool') {
-                    $tx->update(['reference_type' => 'loan_installment_pool']);
-                    $affectedUserIds[] = $tx->user_id;
+                } else {
+                    $updates = [];
+                    if (in_array($inst->loan->syirkah_destination, $poolDestinationTypes) && $tx->reference_type !== 'loan_installment_pool') {
+                        $updates['reference_type'] = 'loan_installment_pool';
+                    }
+                    $expectedPeriod = $inst->payroll?->period_month;
+                    if ($expectedPeriod && $tx->period_month !== $expectedPeriod) {
+                        $updates['period_month'] = $expectedPeriod;
+                    }
+                    if (!empty($updates)) {
+                        $tx->update($updates);
+                        $affectedUserIds[] = $tx->user_id;
+                    }
                 }
             }
 

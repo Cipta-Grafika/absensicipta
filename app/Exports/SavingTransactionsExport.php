@@ -71,11 +71,20 @@ class SavingTransactionsExport implements FromView, ShouldAutoSize, WithStyles, 
         if ($this->month) {
             try {
                 $date = Carbon::parse($this->month);
-                $query->whereYear('created_at', $date->year)
-                      ->whereMonth('created_at', $date->month);
+                $query->forEffectiveMonth($date->format('Y-m'));
             } catch (\Exception $e) {}
         } elseif ($this->year) {
-            $query->whereYear('created_at', $this->year);
+            if (SavingTransaction::hasPeriodMonthColumn()) {
+                $query->where(function ($q) {
+                    $q->where('period_month', 'like', $this->year . '-%')
+                      ->orWhere(function ($sub) {
+                          $sub->whereNull('period_month')
+                              ->whereYear('created_at', $this->year);
+                      });
+                });
+            } else {
+                $query->whereYear('created_at', $this->year);
+            }
         }
 
         if ($this->startDate && $this->endDate) {

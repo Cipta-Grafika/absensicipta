@@ -7,6 +7,9 @@ use Tests\TestCase;
 use App\Models\User;
 use App\Models\Saving;
 use App\Models\Division;
+use App\Models\Loan;
+use App\Models\LoanInstallment;
+use App\Models\Payroll;
 use App\Models\SavingTransaction;
 use App\Models\SavingWithdrawal;
 use Livewire\Livewire;
@@ -196,13 +199,126 @@ class SyirkahSummaryFilteringTest extends TestCase
             ->assertSee('Saldo Wajib')
             ->assertSee('Saldo SSR')
             ->assertSee('Saldo Total')
-            ->assertSee('Arus Kas')
+            ->assertSee('Pinjaman Syirkah')
             ->assertSee('Setoran Wajib')
             ->assertSee('Setoran Sukarela')
             ->assertSee('Ditarik')
-            ->assertSee('Uang Masuk')
-            ->assertSee('Uang Keluar')
+            ->assertSee('Masuk Terbayar')
+            ->assertSee('Pinjaman Keluar')
             ->assertDontSee('Monitoring Rekening Bank');
+    }
+
+    public function test_payroll_cutoff_assigns_next_month_processed_transactions_to_payroll_period_and_tracks_syirkah_loans(): void
+    {
+        $ownerUser = User::factory()->create(['group' => 'owner']);
+        $div = Division::create(['name' => 'Cipta Corp']);
+        $emp = User::factory()->create(['group' => 'user', 'division_id' => $div->id]);
+
+        $saving = Saving::create([
+            'savings_name' => 'Program Syirkah Pokok',
+            'mandatory_savings' => 50000,
+            'secondary_savings' => 50000,
+        ]);
+
+        // Loan disbursed in October 2026 from Kas Talangan Syirkah SSR: Rp 10.000.000
+        $disbTx = SavingTransaction::create([
+            'user_id' => $emp->id,
+            'savings_id' => $saving->id,
+            'transaction_type' => 'withdrawal',
+            'mandatory_amount' => 0,
+            'secondary_amount' => 10000000,
+            'status' => 'approved',
+            'period_month' => '2026-10',
+            'reference_type' => 'loan_disbursement_pool',
+            'description' => 'Pencairan Pinjaman (Kas Talangan Syirkah Sukarela): Trip Singapore 2026',
+            'created_at' => '2026-10-15 10:00:00',
+        ]);
+
+        $loan = Loan::create([
+            'user_id' => $emp->id,
+            'loan_amount' => 10000000,
+            'tenor_months' => 5,
+            'installment_amount' => 2000000,
+            'remaining_balance' => 8000000,
+            'payment_source' => 'payroll',
+            'disbursement_source' => 'syirkah_pool_secondary',
+            'syirkah_destination' => 'syirkah_pool_secondary',
+            'saving_transaction_id' => $disbTx->id,
+            'status' => 'active',
+            'approval_date' => '2026-10-15 10:00:00',
+            'description' => 'Trip Singapore 2026',
+        ]);
+
+        // Payroll for November 2026 (paid early morning December 1st!)
+        $payrollNov = Payroll::create([
+            'employee_id' => $emp->id,
+            'period_month' => '2026-11',
+            'start_date' => '2026-11-01',
+            'end_date' => '2026-11-30',
+            'basic_salary_earned' => 5000000,
+            'total_deduction' => 2000000,
+            'net_salary' => 3000000,
+            'status' => 'paid',
+            'payment_date' => '2026-12-01 04:07:00',
+        ]);
+
+        $inst = LoanInstallment::create([
+            'loan_id' => $loan->id,
+            'amount_paid' => 2000000,
+            'payment_method' => 'payroll_deduction',
+            'payroll_id' => $payrollNov->id,
+            'status' => 'paid',
+            'created_at' => '2026-12-01 04:07:00',
+        ]);
+
+        // Installment deposit processed on Dec 1st at 04:07 WIB but explicitly via Payroll 2026-11
+        $repayTx = SavingTransaction::create([
+            'user_id' => $emp->id,
+            'savings_id' => $saving->id,
+            'transaction_type' => 'deposit',
+            'mandatory_amount' => 0,
+            'secondary_amount' => 2000000,
+            'status' => 'approved',
+            'reference_type' => 'loan_installment_pool',
+            'reference_id' => $inst->id,
+            'description' => 'Pengembalian Kas Talangan Syirkah Sukarela (Trip Singapore 2026) via Payroll 2026-11',
+            'created_at' => '2026-12-01 04:07:00',
+        ]);
+
+        // Auto-detected period_month must be 2026-11
+        $this->assertEquals('2026-11', $repayTx->period_month);
+
+        $this->actingAs($ownerUser);
+
+        // 1. Filtering December 2026 MUST NOT include the Payroll 2026-11 repayment!
+        Livewire::test(SavingTransactionComponent::class)
+            ->set('activeTab', 'transactions')
+            ->set('month', '2026-12')
+            ->assertViewHas('filteredTransactionsCount', 0)
+            ->assertViewHas('sukarelaCredit', 0.0)
+            ->assertViewHas('totalCredit', 0.0)
+            ->assertViewHas('loanSyirkah', function ($ls) {
+                return (float) $ls['outstanding_display'] === 8000000.0
+                    && (float) $ls['paid_display'] === 0.0
+                    && (float) $ls['disbursed_display'] === 0.0
+                    && $ls['active_count'] === 1;
+            });
+
+        // 2. Filtering November 2026 MUST include the Payroll 2026-11 repayment (+2.000.000) & track loan remaining 8.000.000
+        Livewire::test(SavingTransactionComponent::class)
+            ->set('activeTab', 'transactions')
+            ->set('month', '2026-11')
+            ->assertViewHas('filteredTransactionsCount', 1)
+            ->assertViewHas('sukarelaCredit', 2000000.0)
+            ->assertViewHas('totalCredit', 2000000.0)
+            ->assertViewHas('loanSyirkah', function ($ls) {
+                return (float) $ls['outstanding_display'] === 8000000.0
+                    && (float) $ls['paid_display'] === 2000000.0
+                    && (float) $ls['disbursed_display'] === 0.0
+                    && $ls['outstanding_mom']['is_down'] === true
+                    && $ls['outstanding_mom']['percent_text'] === '-20,0%';
+            })
+            ->assertSee('Periode Nov 2026');
     }
 }
 

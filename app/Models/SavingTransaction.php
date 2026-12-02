@@ -23,6 +23,7 @@ class SavingTransaction extends Model
         'reference_id',
         'description',
         'status',
+        'period_month',
         'approved_by',
         'approval_date',
         'rejection_reason',
@@ -41,6 +42,12 @@ class SavingTransaction extends Model
 
     protected static function booted()
     {
+        static::creating(function ($transaction) {
+            if (self::hasPeriodMonthColumn() && empty($transaction->period_month)) {
+                $transaction->period_month = self::detectPeriodMonthFromAttributes($transaction);
+            }
+        });
+
         static::created(function ($transaction) {
             self::syncSummary($transaction);
         });
@@ -129,6 +136,97 @@ class SavingTransaction extends Model
             }
         } catch (\Throwable $e) {}
         return $base . '/storage/' . ltrim($proof, '/');
+    }
+
+    public static function hasPeriodMonthColumn(): bool
+    {
+        try {
+            return \Illuminate\Support\Facades\Schema::hasColumn('saving_transactions', 'period_month');
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    public static function detectPeriodMonthFromAttributes($transaction): ?string
+    {
+        if (!empty($transaction->description) && preg_match('/(?:Payroll|Periode)\s+(\d{4}-\d{2})/i', $transaction->description, $matches)) {
+            return $matches[1];
+        }
+
+        if ($transaction->reference_type === 'payroll' && !empty($transaction->reference_id)) {
+            $pm = Payroll::where('id', $transaction->reference_id)->value('period_month');
+            if ($pm) {
+                return $pm;
+            }
+        }
+
+        if (in_array($transaction->reference_type, ['loan_installment', 'loan_installment_pool'], true) && !empty($transaction->reference_id)) {
+            $inst = LoanInstallment::with('payroll')->find($transaction->reference_id);
+            if ($inst?->payroll?->period_month) {
+                return $inst->payroll->period_month;
+            }
+        }
+
+        return null;
+    }
+
+    public function getEffectivePeriodMonthAttribute(): ?string
+    {
+        if (!empty($this->period_month)) {
+            return $this->period_month;
+        }
+
+        if (!empty($this->description) && preg_match('/(?:Payroll|Periode)\s+(\d{4}-\d{2})/i', $this->description, $matches)) {
+            return $matches[1];
+        }
+
+        return $this->created_at ? \Carbon\Carbon::parse($this->created_at)->format('Y-m') : null;
+    }
+
+    public function scopeForEffectiveMonth($query, string $ym)
+    {
+        try {
+            $date = \Carbon\Carbon::createFromFormat('Y-m', $ym);
+            $start = $date->copy()->startOfMonth()->format('Y-m-d H:i:s');
+            $end = $date->copy()->endOfMonth()->format('Y-m-d H:i:s');
+
+            if (!self::hasPeriodMonthColumn()) {
+                return $query->whereBetween('created_at', [$start, $end]);
+            }
+
+            return $query->where(function ($q) use ($ym, $start, $end) {
+                $q->where('period_month', $ym)
+                  ->orWhere(function ($sub) use ($start, $end) {
+                      $sub->whereNull('period_month')
+                          ->whereBetween('created_at', [$start, $end]);
+                  });
+            });
+        } catch (\Throwable $e) {
+            return $query;
+        }
+    }
+
+    public function scopeEffectiveUpToMonth($query, string $ym)
+    {
+        try {
+            $end = \Carbon\Carbon::createFromFormat('Y-m', $ym)->endOfMonth()->format('Y-m-d H:i:s');
+
+            if (!self::hasPeriodMonthColumn()) {
+                return $query->where('created_at', '<=', $end);
+            }
+
+            return $query->where(function ($q) use ($ym, $end) {
+                $q->where(function ($pm) use ($ym) {
+                    $pm->whereNotNull('period_month')
+                       ->where('period_month', '<=', $ym);
+                })->orWhere(function ($sub) use ($end) {
+                    $sub->whereNull('period_month')
+                        ->where('created_at', '<=', $end);
+                });
+            });
+        } catch (\Throwable $e) {
+            return $query;
+        }
     }
 
     public function scopeApproved($query)

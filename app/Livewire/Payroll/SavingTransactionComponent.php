@@ -7,6 +7,7 @@ use Livewire\WithPagination;
 use Livewire\WithFileUploads;
 use App\Models\SavingTransaction;
 use App\Models\SavingWithdrawal;
+use App\Models\Loan;
 use App\Models\User;
 use App\Models\Saving;
 use App\Models\Division;
@@ -1193,6 +1194,166 @@ class SavingTransactionComponent extends Component
         return $query;
     }
 
+    private function computeSyirkahLoanCashflowStats(string $refMonthYm, string $prevMonthYm, string $refMonthLabel, string $prevMonthLabel): array
+    {
+        $loansQuery = Loan::involvingSyirkah()
+            ->with(['installments.payroll', 'installments.savingTransaction', 'disbursementSavingTransaction'])
+            ->whereHas('user', fn($q) => $q->onlyEmployee())
+            ->whereIn('status', ['approved', 'active', 'paid_off']);
+
+        $loansQuery = $this->applyDivisionScope($loansQuery, 'user');
+
+        if ($this->search) {
+            $search = $this->search;
+            $loansQuery->where(function ($q) use ($search) {
+                $q->whereHas('user', function ($subQ) use ($search) {
+                    $subQ->where('name', 'like', '%' . $search . '%')
+                         ->orWhere('nip', 'like', '%' . $search . '%');
+                })->orWhere('description', 'like', '%' . $search . '%');
+            });
+        }
+
+        if ($this->division) {
+            $loansQuery->whereHas('user', fn($q) => $q->where('division_id', $this->division));
+        }
+
+        $loans = $loansQuery->get();
+
+        $allDisbursed = 0.0;
+        $allPaid = 0.0;
+        $allOutstanding = 0.0;
+        $allPaidCount = 0;
+        $allDisbursedCount = 0;
+
+        $refOutstanding = 0.0;
+        $prevOutstanding = 0.0;
+
+        $refMonthDisbursed = 0.0;
+        $prevMonthDisbursed = 0.0;
+        $refMonthDisbursedCount = 0;
+
+        $refMonthPaid = 0.0;
+        $prevMonthPaid = 0.0;
+        $refMonthPaidCount = 0;
+
+        $relevantLoansCount = 0;
+        $activeLoansCount = 0;
+        $paidOffLoansCount = 0;
+
+        foreach ($loans as $loan) {
+            $loanAmount = (float) $loan->loan_amount;
+            $loanPeriod = $loan->disbursementSavingTransaction?->effective_period_month
+                ?: (($loan->approval_date ?? $loan->created_at)?->format('Y-m') ?? $refMonthYm);
+
+            $paidItems = [];
+            $sumPaidInstallments = 0.0;
+
+            foreach ($loan->installments->where('status', 'paid') as $inst) {
+                $amt = (float) $inst->amount_paid;
+                $instPeriod = $inst->payroll?->period_month
+                    ?: ($inst->savingTransaction?->effective_period_month ?: ($inst->created_at?->format('Y-m') ?? $loanPeriod));
+
+                $paidItems[] = [
+                    'amount' => $amt,
+                    'period' => $instPeriod,
+                ];
+                $sumPaidInstallments += $amt;
+            }
+
+            // Safeguard for legacy paid_off loans settled without matching installment rows
+            if ($loan->status === 'paid_off' && (float) $loan->remaining_balance <= 0.009 && ($loanAmount - $sumPaidInstallments) > 0.01) {
+                $paidItems[] = [
+                    'amount' => $loanAmount - $sumPaidInstallments,
+                    'period' => ($loan->approval_date ?? $loan->updated_at ?? $loan->created_at)?->format('Y-m') ?? $loanPeriod,
+                ];
+            }
+
+            $loanPaidAll = 0.0;
+            $loanPaidUpToRef = 0.0;
+            $loanPaidUpToPrev = 0.0;
+
+            foreach ($paidItems as $item) {
+                $amt = $item['amount'];
+                $p = $item['period'];
+
+                $loanPaidAll += $amt;
+                $allPaidCount++;
+
+                if ($p <= $refMonthYm) {
+                    $loanPaidUpToRef += $amt;
+                }
+                if ($p <= $prevMonthYm) {
+                    $loanPaidUpToPrev += $amt;
+                }
+                if ($p === $refMonthYm) {
+                    $refMonthPaid += $amt;
+                    $refMonthPaidCount++;
+                }
+                if ($p === $prevMonthYm) {
+                    $prevMonthPaid += $amt;
+                }
+            }
+
+            $cappedAllPaid = min($loanAmount, $loanPaidAll);
+            $allDisbursed += $loanAmount;
+            $allPaid += $cappedAllPaid;
+            $allOutstanding += max(0.0, $loanAmount - $cappedAllPaid);
+            $allDisbursedCount++;
+
+            if ($loanPeriod === $refMonthYm) {
+                $refMonthDisbursed += $loanAmount;
+                $refMonthDisbursedCount++;
+            }
+            if ($loanPeriod === $prevMonthYm) {
+                $prevMonthDisbursed += $loanAmount;
+            }
+
+            if ($loanPeriod <= $refMonthYm) {
+                $loanRemAtRef = max(0.0, $loanAmount - min($loanAmount, $loanPaidUpToRef));
+                $refOutstanding += $loanRemAtRef;
+            }
+            if ($loanPeriod <= $prevMonthYm) {
+                $prevOutstanding += max(0.0, $loanAmount - min($loanAmount, $loanPaidUpToPrev));
+            }
+
+            if ($this->month) {
+                if ($loanPeriod <= $refMonthYm) {
+                    $relevantLoansCount++;
+                    $loanRemAtRef = max(0.0, $loanAmount - min($loanAmount, $loanPaidUpToRef));
+                    if ($loanRemAtRef > 0.009) {
+                        $activeLoansCount++;
+                    } else {
+                        $paidOffLoansCount++;
+                    }
+                }
+            } else {
+                $relevantLoansCount++;
+                if (max(0.0, $loanAmount - $cappedAllPaid) > 0.009) {
+                    $activeLoansCount++;
+                } else {
+                    $paidOffLoansCount++;
+                }
+            }
+        }
+
+        return [
+            'outstanding_display' => $this->month ? $refOutstanding : $allOutstanding,
+            'paid_display' => $this->month ? $refMonthPaid : $allPaid,
+            'disbursed_display' => $this->month ? $refMonthDisbursed : $allDisbursed,
+            'all_outstanding' => $allOutstanding,
+            'all_paid' => $allPaid,
+            'all_disbursed' => $allDisbursed,
+            'paid_count' => $this->month ? $refMonthPaidCount : $allPaidCount,
+            'disbursed_count' => $this->month ? $refMonthDisbursedCount : $allDisbursedCount,
+            'total_loans_count' => $relevantLoansCount,
+            'active_count' => $activeLoansCount,
+            'paid_off_count' => $paidOffLoansCount,
+            'outstanding_mom' => $this->buildMomTrend($refOutstanding, $prevOutstanding, $refMonthLabel, $prevMonthLabel),
+            'paid_mom' => $this->buildMomTrend($refMonthPaid, $prevMonthPaid, $refMonthLabel, $prevMonthLabel),
+            'disbursed_mom' => $this->buildMomTrend($refMonthDisbursed, $prevMonthDisbursed, $refMonthLabel, $prevMonthLabel),
+        ];
+    }
+
     /* =========================================================================
      * QUERIES & DATA RENDERING
      * ========================================================================= */
@@ -1237,8 +1398,7 @@ class SavingTransactionComponent extends Component
         if ($this->month) {
             try {
                 $date = Carbon::parse($this->month);
-                $query->whereYear('created_at', $date->year)
-                      ->whereMonth('created_at', $date->month);
+                $query->forEffectiveMonth($date->format('Y-m'));
             } catch (\Exception $e) {}
         }
 
@@ -1345,10 +1505,38 @@ class SavingTransactionComponent extends Component
         $prevMonthLabel = $prevMonthDate->copy()->locale('id')->translatedFormat('M Y');
 
         $scopedBaseQuery = $this->buildScopedBaseTransactionsQuery();
+        $refMonthYm = $refMonthDate->format('Y-m');
+        $prevMonthYm = $prevMonthDate->format('Y-m');
         $refStartStr = $refMonthDate->copy()->startOfMonth()->format('Y-m-d H:i:s');
         $refEndStr = $refMonthEnd->format('Y-m-d H:i:s');
         $prevStartStr = $prevMonthDate->copy()->startOfMonth()->format('Y-m-d H:i:s');
         $prevEndStr = $prevMonthEnd->format('Y-m-d H:i:s');
+
+        $hasPeriodCol = SavingTransaction::hasPeriodMonthColumn();
+        $refUpToSql = $hasPeriodCol
+            ? "((period_month IS NOT NULL AND period_month <= ?) OR (period_month IS NULL AND created_at <= ?))"
+            : "created_at <= ?";
+        $refInSql = $hasPeriodCol
+            ? "(period_month = ? OR (period_month IS NULL AND created_at BETWEEN ? AND ?))"
+            : "created_at BETWEEN ? AND ?";
+
+        $balanceBindings = $hasPeriodCol ? [
+            $refMonthYm, $refEndStr, $refMonthYm, $refEndStr,
+            $refMonthYm, $refEndStr, $refMonthYm, $refEndStr,
+            $prevMonthYm, $prevEndStr, $prevMonthYm, $prevEndStr,
+            $prevMonthYm, $prevEndStr, $prevMonthYm, $prevEndStr,
+            $refMonthYm, $refStartStr, $refEndStr, $refMonthYm, $refStartStr, $refEndStr,
+            $refMonthYm, $refStartStr, $refEndStr, $refMonthYm, $refStartStr, $refEndStr,
+            $prevMonthYm, $prevStartStr, $prevEndStr, $prevMonthYm, $prevStartStr, $prevEndStr,
+            $prevMonthYm, $prevStartStr, $prevEndStr, $prevMonthYm, $prevStartStr, $prevEndStr,
+        ] : [
+            $refEndStr, $refEndStr, $refEndStr, $refEndStr,
+            $prevEndStr, $prevEndStr, $prevEndStr, $prevEndStr,
+            $refStartStr, $refEndStr, $refStartStr, $refEndStr,
+            $refStartStr, $refEndStr, $refStartStr, $refEndStr,
+            $prevStartStr, $prevEndStr, $prevStartStr, $prevEndStr,
+            $prevStartStr, $prevEndStr, $prevStartStr, $prevEndStr,
+        ];
 
         $balanceAgg = (clone $scopedBaseQuery)
             ->where('status', 'approved')
@@ -1357,30 +1545,23 @@ class SavingTransactionComponent extends Component
                 SUM(CASE WHEN transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as all_wd_man,
                 SUM(CASE WHEN transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as all_dep_sec,
                 SUM(CASE WHEN transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as all_wd_sec,
-                SUM(CASE WHEN created_at <= ? AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as ref_dep_man,
-                SUM(CASE WHEN created_at <= ? AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as ref_wd_man,
-                SUM(CASE WHEN created_at <= ? AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as ref_dep_sec,
-                SUM(CASE WHEN created_at <= ? AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as ref_wd_sec,
-                SUM(CASE WHEN created_at <= ? AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as prev_dep_man,
-                SUM(CASE WHEN created_at <= ? AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as prev_wd_man,
-                SUM(CASE WHEN created_at <= ? AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as prev_dep_sec,
-                SUM(CASE WHEN created_at <= ? AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as prev_wd_sec,
-                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as ref_in_man,
-                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as ref_out_man,
-                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as ref_in_sec,
-                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as ref_out_sec,
-                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as prev_in_man,
-                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as prev_out_man,
-                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as prev_in_sec,
-                SUM(CASE WHEN created_at BETWEEN ? AND ? AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as prev_out_sec
-            ", [
-                $refEndStr, $refEndStr, $refEndStr, $refEndStr,
-                $prevEndStr, $prevEndStr, $prevEndStr, $prevEndStr,
-                $refStartStr, $refEndStr, $refStartStr, $refEndStr,
-                $refStartStr, $refEndStr, $refStartStr, $refEndStr,
-                $prevStartStr, $prevEndStr, $prevStartStr, $prevEndStr,
-                $prevStartStr, $prevEndStr, $prevStartStr, $prevEndStr,
-            ])
+                SUM(CASE WHEN {$refUpToSql} AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as ref_dep_man,
+                SUM(CASE WHEN {$refUpToSql} AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as ref_wd_man,
+                SUM(CASE WHEN {$refUpToSql} AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as ref_dep_sec,
+                SUM(CASE WHEN {$refUpToSql} AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as ref_wd_sec,
+                SUM(CASE WHEN {$refUpToSql} AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as prev_dep_man,
+                SUM(CASE WHEN {$refUpToSql} AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as prev_wd_man,
+                SUM(CASE WHEN {$refUpToSql} AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as prev_dep_sec,
+                SUM(CASE WHEN {$refUpToSql} AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as prev_wd_sec,
+                SUM(CASE WHEN {$refInSql} AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as ref_in_man,
+                SUM(CASE WHEN {$refInSql} AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as ref_out_man,
+                SUM(CASE WHEN {$refInSql} AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as ref_in_sec,
+                SUM(CASE WHEN {$refInSql} AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as ref_out_sec,
+                SUM(CASE WHEN {$refInSql} AND transaction_type = 'deposit' THEN mandatory_amount ELSE 0 END) as prev_in_man,
+                SUM(CASE WHEN {$refInSql} AND transaction_type = 'withdrawal' THEN mandatory_amount ELSE 0 END) as prev_out_man,
+                SUM(CASE WHEN {$refInSql} AND transaction_type = 'deposit' THEN secondary_amount ELSE 0 END) as prev_in_sec,
+                SUM(CASE WHEN {$refInSql} AND transaction_type = 'withdrawal' THEN secondary_amount ELSE 0 END) as prev_out_sec
+            ", $balanceBindings)
             ->first();
 
         $allWajib = max(0.0, (float) ($balanceAgg->all_dep_man ?? 0) - (float) ($balanceAgg->all_wd_man ?? 0));
@@ -1445,14 +1626,15 @@ class SavingTransactionComponent extends Component
             $totalSaldoMom = $this->buildMomTrend($refTotalSaldo, $prevTotalSaldo, $refMonthLabel, $prevMonthLabel);
         }
 
+        $loanSyirkah = $this->computeSyirkahLoanCashflowStats($refMonthYm, $prevMonthYm, $refMonthLabel, $prevMonthLabel);
+
         // Status Breakdown for Transactions (Scoped to month, type, division, search)
         $txFilterWithoutStatus = clone $scopedBaseQuery;
 
         if ($this->month) {
             try {
                 $date = Carbon::parse($this->month);
-                $txFilterWithoutStatus->whereYear('created_at', $date->year)
-                      ->whereMonth('created_at', $date->month);
+                $txFilterWithoutStatus->forEffectiveMonth($date->format('Y-m'));
             } catch (\Exception $e) {}
         }
 
@@ -1567,6 +1749,7 @@ class SavingTransactionComponent extends Component
             'totalInflowMom' => $totalInflowMom,
             'totalOutflowMom' => $totalOutflowMom,
             'netFlowMom' => $netFlowMom,
+            'loanSyirkah' => $loanSyirkah,
             'refMonthLabel' => $refMonthLabel,
             'prevMonthLabel' => $prevMonthLabel,
             'wajibCredit' => $wajibCredit,
