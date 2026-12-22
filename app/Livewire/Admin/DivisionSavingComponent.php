@@ -8,6 +8,7 @@ use App\Models\DivisionSavingTransaction;
 use App\Services\DivisionSavingService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Attributes\On;
 use Livewire\Component;
 use Livewire\WithFileUploads;
@@ -32,12 +33,30 @@ class DivisionSavingComponent extends Component
     public string $form_wallet_id = '';
     public string $form_new_wallet_title = '';
     public string $form_type = 'credit'; // 'credit' or 'debit'
-    public ?float $form_amount = null;
+    public $form_amount = null;
     public string $form_date = '';
     public string $form_description = '';
     public string $form_reference_number = '';
     public $form_proof = null;
     public bool $form_auto_approve = true; // Khusus Owner/Superadmin
+    public bool $form_confirm_large_amount = false;
+
+    // Modal Edit Transaksi Mutasi
+    public bool $showEditTxModal = false;
+    public ?string $editingTxId = null;
+    public ?DivisionSavingTransaction $editingTx = null;
+    public string $edit_wallet_mode = 'select'; // 'select' or 'new'
+    public string $edit_wallet_id = '';
+    public string $edit_new_wallet_title = '';
+    public string $edit_type = 'credit'; // 'credit' or 'debit'
+    public $edit_amount = null;
+    public string $edit_date = '';
+    public string $edit_description = '';
+    public string $edit_reference_number = '';
+    public string $edit_reason = '';
+    public $edit_proof = null;
+    public bool $edit_confirm_large_amount = false;
+    public string $editErrorMessage = '';
 
     // Modal Approval (Khusus Owner/Superadmin)
     public bool $showApproveModal = false;
@@ -69,7 +88,7 @@ class DivisionSavingComponent extends Component
         return [
             'form_division_id' => 'required|exists:divisions,id',
             'form_type' => 'required|in:credit,debit',
-            'form_amount' => 'required|numeric|min:1000|max:999999999999',
+            'form_amount' => 'required',
             'form_date' => 'required|date',
             'form_description' => 'required|string|min:3|max:255',
             'form_reference_number' => 'nullable|string|max:100',
@@ -167,6 +186,7 @@ class DivisionSavingComponent extends Component
         $this->form_description = '';
         $this->form_reference_number = '';
         $this->form_proof = null;
+        $this->form_confirm_large_amount = false;
         $this->form_auto_approve = $user->isOwner || $user->isSuperadmin;
 
         if ($user->isOwner || $user->isSuperadmin) {
@@ -201,12 +221,72 @@ class DivisionSavingComponent extends Component
     {
         $this->showTransactionModal = false;
         $this->form_proof = null;
+        $this->form_confirm_large_amount = false;
         $this->errorMessage = '';
     }
 
-    public function addAmount(float $nominal)
+    public function updatedFormAmount()
     {
-        $this->form_amount = (float)($this->form_amount ?? 0) + $nominal;
+        $this->form_confirm_large_amount = false;
+        $this->resetErrorBag('form_amount');
+        $this->resetErrorBag('form_confirm_large_amount');
+    }
+
+    public function updatedEditAmount()
+    {
+        $this->edit_confirm_large_amount = false;
+        $this->resetErrorBag('edit_amount');
+        $this->resetErrorBag('edit_confirm_large_amount');
+    }
+
+    public function addAmount(float|int $nominal)
+    {
+        $this->resetErrorBag('form_amount');
+        try {
+            $current = DivisionSavingService::parseAmount($this->form_amount);
+            $next = $current + (int) round($nominal);
+            if ($next > DivisionSavingService::MAX_AMOUNT) {
+                $this->addError('form_amount', 'Nominal melebihi batas maksimum (Rp 999.999.999.999).');
+                return;
+            }
+            $this->form_amount = $next;
+            $this->form_confirm_large_amount = false;
+        } catch (\InvalidArgumentException $e) {
+            $this->addError('form_amount', $e->getMessage());
+        }
+    }
+
+    public function resetAmount()
+    {
+        $this->form_amount = null;
+        $this->form_confirm_large_amount = false;
+        $this->resetErrorBag('form_amount');
+        $this->resetErrorBag('form_confirm_large_amount');
+    }
+
+    public function addEditAmount(float|int $nominal)
+    {
+        $this->resetErrorBag('edit_amount');
+        try {
+            $current = DivisionSavingService::parseAmount($this->edit_amount);
+            $next = $current + (int) round($nominal);
+            if ($next > DivisionSavingService::MAX_AMOUNT) {
+                $this->addError('edit_amount', 'Nominal melebihi batas maksimum (Rp 999.999.999.999).');
+                return;
+            }
+            $this->edit_amount = $next;
+            $this->edit_confirm_large_amount = false;
+        } catch (\InvalidArgumentException $e) {
+            $this->addError('edit_amount', $e->getMessage());
+        }
+    }
+
+    public function resetEditAmount()
+    {
+        $this->edit_amount = null;
+        $this->edit_confirm_large_amount = false;
+        $this->resetErrorBag('edit_amount');
+        $this->resetErrorBag('edit_confirm_large_amount');
     }
 
     public function saveTransaction()
@@ -226,6 +306,26 @@ class DivisionSavingComponent extends Component
         }
 
         $this->validate($rules);
+
+        // Parse & validate nominal secara aman (anti salah pemisah ribuan / desimal sen)
+        try {
+            $parsedAmount = DivisionSavingService::parseAmount($this->form_amount);
+        } catch (\InvalidArgumentException $e) {
+            $this->addError('form_amount', $e->getMessage());
+            return;
+        }
+
+        if ($parsedAmount < DivisionSavingService::MIN_AMOUNT) {
+            $this->addError('form_amount', 'Nominal transaksi minimal Rp ' . number_format(DivisionSavingService::MIN_AMOUNT, 0, ',', '.') . '.');
+            return;
+        }
+
+        if ($parsedAmount >= DivisionSavingService::LARGE_AMOUNT_THRESHOLD && !$this->form_confirm_large_amount) {
+            $this->addError('form_confirm_large_amount', 'Nominal besar (≥ Rp ' . number_format(DivisionSavingService::LARGE_AMOUNT_THRESHOLD, 0, ',', '.') . ') wajib dicentang konfirmasi Terbilang terlebih dahulu.');
+            return;
+        }
+
+        $this->form_amount = $parsedAmount;
 
         // Upload proof if present
         $proofPath = null;
@@ -248,7 +348,7 @@ class DivisionSavingComponent extends Component
                 divisionId: $targetDivId,
                 walletOrTitle: $walletOrTitle,
                 type: $this->form_type,
-                amount: (float) $this->form_amount,
+                amount: $parsedAmount,
                 description: $this->form_description,
                 actor: $user,
                 transactionDate: $this->form_date,
@@ -265,7 +365,180 @@ class DivisionSavingComponent extends Component
                 $this->dispatch('notify', "Pengajuan transaksi {$tx->transaction_code} berhasil dikirim dan menunggu persetujuan Owner.");
             }
         } catch (\Throwable $e) {
+            if ($proofPath && Storage::disk('public')->exists($proofPath)) {
+                Storage::disk('public')->delete($proofPath);
+            }
             $this->errorMessage = $e->getMessage();
+        }
+    }
+
+    // --- EDIT MUTATION ACTIONS ---
+
+    public function openEditTransactionModal(string $txId)
+    {
+        $user = Auth::user();
+        $this->errorMessage = '';
+        $this->editErrorMessage = '';
+        $this->resetValidation();
+
+        $relations = ['wallet', 'division', 'creator', 'approver'];
+        if (DivisionSavingTransaction::hasEditAuditColumns()) {
+            $relations[] = 'editor';
+        }
+
+        $tx = DivisionSavingTransaction::with($relations)->findOrFail($txId);
+        $this->validateDivisionAccess($tx->division_id);
+
+        $isOwnerOrSuperadmin = $user->isOwner || $user->isSuperadmin;
+
+        if ($tx->status === 'rejected') {
+            $this->errorMessage = "Transaksi {$tx->transaction_code} berstatus Ditolak dan tidak dapat diedit.";
+            return;
+        }
+
+        if ($tx->status === 'approved' && !$isOwnerOrSuperadmin) {
+            abort(403, 'Hanya Owner atau Superadmin yang dapat mengedit transaksi yang sudah disetujui.');
+        }
+
+        if ($tx->status === 'pending' && !$isOwnerOrSuperadmin && $tx->created_by !== $user->id) {
+            abort(403, 'Admin hanya dapat mengedit pengajuan pending miliknya sendiri.');
+        }
+
+        $this->editingTxId = $tx->id;
+        $this->editingTx = $tx;
+        $this->edit_wallet_mode = 'select';
+        $this->edit_wallet_id = (string) $tx->wallet_id;
+        $this->edit_new_wallet_title = '';
+        $this->edit_type = $tx->transaction_type;
+        $this->edit_amount = (int) round((float) $tx->amount);
+        $this->edit_date = $tx->transaction_date ? $tx->transaction_date->toDateString() : date('Y-m-d');
+        $this->edit_description = (string) $tx->description;
+        $this->edit_reference_number = (string) ($tx->reference_number ?? '');
+        $this->edit_reason = '';
+        $this->edit_proof = null;
+        $this->edit_confirm_large_amount = false;
+        $this->showEditTxModal = true;
+    }
+
+    public function closeEditTransactionModal()
+    {
+        $this->showEditTxModal = false;
+        $this->editingTxId = null;
+        $this->editingTx = null;
+        $this->edit_proof = null;
+        $this->edit_reason = '';
+        $this->edit_confirm_large_amount = false;
+        $this->editErrorMessage = '';
+        $this->resetValidation();
+    }
+
+    public function saveEditedTransaction()
+    {
+        $user = Auth::user();
+        $this->editErrorMessage = '';
+
+        if (!$this->editingTxId) {
+            return;
+        }
+
+        $tx = DivisionSavingTransaction::with(['wallet', 'division'])->findOrFail($this->editingTxId);
+        $this->validateDivisionAccess($tx->division_id);
+
+        $isOwnerOrSuperadmin = $user->isOwner || $user->isSuperadmin;
+        if ($tx->status === 'rejected') {
+            $this->editErrorMessage = "Transaksi {$tx->transaction_code} berstatus Ditolak dan tidak dapat diedit.";
+            return;
+        }
+        if ($tx->status === 'approved' && !$isOwnerOrSuperadmin) {
+            abort(403, 'Hanya Owner atau Superadmin yang dapat mengedit transaksi yang sudah disetujui.');
+        }
+        if ($tx->status === 'pending' && !$isOwnerOrSuperadmin && $tx->created_by !== $user->id) {
+            abort(403, 'Admin hanya dapat mengedit pengajuan pending miliknya sendiri.');
+        }
+
+        $rules = [
+            'edit_type' => 'required|in:credit,debit',
+            'edit_amount' => 'required',
+            'edit_date' => 'required|date',
+            'edit_description' => 'required|string|min:3|max:255',
+            'edit_reference_number' => 'nullable|string|max:100',
+            'edit_proof' => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:5120',
+        ];
+
+        if ($this->edit_wallet_mode === 'new') {
+            $rules['edit_new_wallet_title'] = 'required|string|min:2|max:100';
+        } else {
+            $rules['edit_wallet_id'] = 'required|exists:division_wallets,id';
+        }
+
+        if ($tx->status === 'approved') {
+            $rules['edit_reason'] = 'required|string|min:3|max:255';
+        } else {
+            $rules['edit_reason'] = 'nullable|string|max:255';
+        }
+
+        $this->validate($rules, [
+            'edit_reason.required' => 'Alasan koreksi wajib diisi untuk transaksi yang sudah disetujui.',
+            'edit_reason.min' => 'Alasan koreksi minimal 3 karakter.',
+        ]);
+
+        try {
+            $parsedAmount = DivisionSavingService::parseAmount($this->edit_amount);
+        } catch (\InvalidArgumentException $e) {
+            $this->addError('edit_amount', $e->getMessage());
+            return;
+        }
+
+        if ($parsedAmount < DivisionSavingService::MIN_AMOUNT) {
+            $this->addError('edit_amount', 'Nominal transaksi minimal Rp ' . number_format(DivisionSavingService::MIN_AMOUNT, 0, ',', '.') . '.');
+            return;
+        }
+
+        if ($parsedAmount >= DivisionSavingService::LARGE_AMOUNT_THRESHOLD && !$this->edit_confirm_large_amount) {
+            $this->addError('edit_confirm_large_amount', 'Nominal besar (≥ Rp ' . number_format(DivisionSavingService::LARGE_AMOUNT_THRESHOLD, 0, ',', '.') . ') wajib dicentang konfirmasi Terbilang terlebih dahulu.');
+            return;
+        }
+
+        $this->edit_amount = $parsedAmount;
+
+        $proofPath = null;
+        if ($this->edit_proof) {
+            $proofPath = $this->edit_proof->store('division-saving-proofs', 'public');
+        }
+
+        try {
+            $payload = [
+                'transaction_type' => $this->edit_type,
+                'amount' => $parsedAmount,
+                'transaction_date' => $this->edit_date,
+                'description' => $this->edit_description,
+                'reference_number' => $this->edit_reference_number ?: null,
+                'edit_reason' => $this->edit_reason,
+            ];
+
+            if ($this->edit_wallet_mode === 'new') {
+                $payload['new_wallet_title'] = trim($this->edit_new_wallet_title);
+            } else {
+                $payload['wallet_id'] = $this->edit_wallet_id;
+            }
+
+            if ($proofPath) {
+                $payload['proof_attachment_path'] = $proofPath;
+            }
+
+            $updatedTx = DivisionSavingService::updateTransaction($tx, $payload, $user);
+
+            $this->closeEditTransactionModal();
+            if ($updatedTx->status === 'approved') {
+                $this->dispatch('notify', "Transaksi {$updatedTx->transaction_code} berhasil dikoreksi dan saldo dompet telah direkonsiliasi ulang.");
+            } else {
+                $this->dispatch('notify', "Pengajuan {$updatedTx->transaction_code} berhasil diperbarui.");
+            }
+        } catch (\Throwable $e) {
+            if ($proofPath && Storage::disk('public')->exists($proofPath)) {
+                Storage::disk('public')->delete($proofPath);
+            }
+            $this->editErrorMessage = $e->getMessage();
         }
     }
 
@@ -470,6 +743,16 @@ class DivisionSavingComponent extends Component
             ->orderBy('title')
             ->get();
 
+        // Edit wallets (always scoped to the editing transaction's division)
+        $editWallets = $this->editingTx
+            ? DivisionWallet::where('division_id', $this->editingTx->division_id)
+                ->where('is_active', true)
+                ->orderBy('title')
+                ->get()
+            : collect();
+
+        $hasEditAuditColumns = DivisionSavingTransaction::hasEditAuditColumns();
+
         // Status counts for tabs
         $statusCounts = [
             'all' => DivisionSavingTransaction::where('division_id', $activeDivId)
@@ -498,7 +781,11 @@ class DivisionSavingComponent extends Component
         ];
 
         // Transactions Query
-        $txQuery = DivisionSavingTransaction::with(['wallet', 'creator', 'approver', 'rejector'])
+        $relations = ['wallet', 'creator', 'approver', 'rejector'];
+        if ($hasEditAuditColumns) {
+            $relations[] = 'editor';
+        }
+        $txQuery = DivisionSavingTransaction::with($relations)
             ->where('division_id', $activeDivId)
             ->when($this->selectedStatus, fn($q) => $q->where('status', $this->selectedStatus))
             ->when($this->selectedWalletId, fn($q) => $q->where('wallet_id', $this->selectedWalletId))
@@ -524,11 +811,16 @@ class DivisionSavingComponent extends Component
             'divisions' => $divisions,
             'wallets' => $wallets,
             'formWallets' => $formWallets,
+            'editWallets' => $editWallets,
             'summary' => $summary,
             'statusCounts' => $statusCounts,
             'transactions' => $transactions,
             'isOwnerOrSuperadmin' => $isOwnerOrSuperadmin,
             'activeDivision' => Division::find($activeDivId),
+            'hasEditAuditColumns' => $hasEditAuditColumns,
+            'minAmount' => DivisionSavingService::MIN_AMOUNT,
+            'maxAmount' => DivisionSavingService::MAX_AMOUNT,
+            'largeAmountThreshold' => DivisionSavingService::LARGE_AMOUNT_THRESHOLD,
         ])->layout('layouts.app');
     }
 }

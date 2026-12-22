@@ -440,4 +440,279 @@ class DivisionSavingIntegrationTest extends TestCase
         $this->assertEquals(100000, $walletDiv1->fresh()->current_balance);
         $this->assertEquals(500000, $walletDiv2->fresh()->current_balance);
     }
+
+    public function test_parse_amount_handles_indonesian_formats_and_rejects_invalid_inputs(): void
+    {
+        $this->assertSame(100_000_000, DivisionSavingService::parseAmount('100.000.000'));
+        $this->assertSame(100_000_000, DivisionSavingService::parseAmount('100.000.000,00'));
+        $this->assertSame(100_000_000, DivisionSavingService::parseAmount('100,000,000.00'));
+        $this->assertSame(100_000_000, DivisionSavingService::parseAmount('Rp 100.000.000,-'));
+        $this->assertSame(100_000_000, DivisionSavingService::parseAmount('IDR 100.000.000,00'));
+        $this->assertSame(100_000_000, DivisionSavingService::parseAmount(100000000));
+        $this->assertSame(100_000_000, DivisionSavingService::parseAmount(100000000.0));
+        $this->assertSame(0, DivisionSavingService::parseAmount(''));
+        $this->assertSame(0, DivisionSavingService::parseAmount(null));
+
+        foreach (['100.000.000,50', '100.50', '-50000', '1.000.000.000.000', 'abc'] as $invalid) {
+            try {
+                DivisionSavingService::parseAmount($invalid);
+                $this->fail("Expected InvalidArgumentException for input: {$invalid}");
+            } catch (\InvalidArgumentException) {
+                $this->assertTrue(true);
+            }
+        }
+    }
+
+    public function test_terbilang_formats_indonesian_amounts_accurately(): void
+    {
+        $this->assertSame('Nol', DivisionSavingService::terbilang(0));
+        $this->assertSame('Seratus Juta', DivisionSavingService::terbilang(100_000_000));
+        $this->assertSame('Satu Miliar', DivisionSavingService::terbilang(1_000_000_000));
+        $this->assertSame('Seratus Sembilan Puluh Sembilan Juta', DivisionSavingService::terbilang(199_000_000));
+        $this->assertSame('Lima Puluh Juta', DivisionSavingService::terbilang(50_000_000));
+    }
+
+    public function test_owner_can_edit_approved_transaction_and_recalculate_subsequent_balances(): void
+    {
+        $wallet = DivisionWallet::create([
+            'division_id' => $this->div2->id,
+            'title' => 'General SAVING',
+            'current_balance' => 0,
+            'created_by' => $this->ownerUser->id,
+        ]);
+
+        // Reproduksi kasus produksi: salah input 1 Miliar seharusnya 100 Juta
+        $tx1 = DivisionSavingService::recordTransaction(
+            divisionId: $this->div2->id,
+            walletOrTitle: $wallet,
+            type: 'credit',
+            amount: 1_000_000_000,
+            description: 'Tabungan Titipan Divisi CG',
+            actor: $this->ownerUser,
+            transactionDate: '2026-12-22',
+            autoApprove: true
+        );
+
+        $tx2 = DivisionSavingService::recordTransaction(
+            divisionId: $this->div2->id,
+            walletOrTitle: $wallet,
+            type: 'credit',
+            amount: 99_000_000,
+            description: 'saldo awal 1jt +99jt',
+            actor: $this->ownerUser,
+            transactionDate: '2026-12-22',
+            autoApprove: true
+        );
+
+        $this->assertEquals(1_099_000_000, (float) $wallet->fresh()->current_balance);
+
+        Livewire::actingAs($this->ownerUser)
+            ->test(DivisionSavingComponent::class)
+            ->set('selectedDivisionId', $this->div2->id)
+            ->call('openEditTransactionModal', $tx1->id)
+            ->set('edit_amount', '100.000.000,00')
+            ->set('edit_reason', 'Koreksi kelebihan satu angka nol (1 Miliar -> 100 Juta)')
+            ->set('edit_confirm_large_amount', true)
+            ->call('saveEditedTransaction')
+            ->assertHasNoErrors()
+            ->assertDispatched('notify');
+
+        $tx1->refresh();
+        $tx2->refresh();
+        $wallet->refresh();
+
+        $this->assertEquals(100_000_000, (float) $tx1->amount);
+        $this->assertEquals(0, (float) $tx1->balance_before);
+        $this->assertEquals(100_000_000, (float) $tx1->balance_after);
+        $this->assertEquals(100_000_000, (float) $tx2->balance_before);
+        $this->assertEquals(199_000_000, (float) $tx2->balance_after);
+        $this->assertEquals(199_000_000, (float) $wallet->current_balance);
+
+        if (DivisionSavingTransaction::hasEditAuditColumns()) {
+            $this->assertEquals($this->ownerUser->id, $tx1->updated_by);
+            $this->assertNotNull($tx1->last_edited_at);
+            $this->assertStringContainsString('Koreksi kelebihan satu angka nol', (string) $tx1->last_edit_note);
+        }
+    }
+
+    public function test_edit_approved_transaction_rolls_back_on_chronological_overdraft(): void
+    {
+        $wallet = DivisionWallet::create([
+            'division_id' => $this->div1->id,
+            'title' => 'Kas Operasional',
+            'current_balance' => 0,
+            'created_by' => $this->ownerUser->id,
+        ]);
+
+        $txCredit = DivisionSavingService::recordTransaction(
+            divisionId: $this->div1->id,
+            walletOrTitle: $wallet,
+            type: 'credit',
+            amount: 500_000,
+            description: 'Setoran awal',
+            actor: $this->ownerUser,
+            transactionDate: '2026-12-01',
+            autoApprove: true
+        );
+
+        DivisionSavingService::recordTransaction(
+            divisionId: $this->div1->id,
+            walletOrTitle: $wallet,
+            type: 'debit',
+            amount: 400_000,
+            description: 'Belanja peralatan',
+            actor: $this->ownerUser,
+            transactionDate: '2026-12-02',
+            autoApprove: true
+        );
+
+        // Mengubah credit dari 500.000 menjadi 300.000 harus gagal karena debit 400.000 membuat saldo minus
+        $component = Livewire::actingAs($this->ownerUser)
+            ->test(DivisionSavingComponent::class)
+            ->call('openEditTransactionModal', $txCredit->id)
+            ->set('edit_amount', 300_000)
+            ->set('edit_reason', 'Uji proteksi saldo minus')
+            ->call('saveEditedTransaction');
+
+        $this->assertStringContainsString('minus', $component->get('editErrorMessage'));
+        $this->assertEquals(500_000, (float) $txCredit->fresh()->amount);
+        $this->assertEquals(100_000, (float) $wallet->fresh()->current_balance);
+    }
+
+    public function test_owner_moving_approved_transaction_across_wallets_recalculates_both(): void
+    {
+        $walletA = DivisionWallet::create([
+            'division_id' => $this->div1->id,
+            'title' => 'Dompet A',
+            'current_balance' => 0,
+            'created_by' => $this->ownerUser->id,
+        ]);
+        $walletB = DivisionWallet::create([
+            'division_id' => $this->div1->id,
+            'title' => 'Dompet B',
+            'current_balance' => 0,
+            'created_by' => $this->ownerUser->id,
+        ]);
+
+        $tx = DivisionSavingService::recordTransaction(
+            divisionId: $this->div1->id,
+            walletOrTitle: $walletA,
+            type: 'credit',
+            amount: 250_000,
+            description: 'Salah pilih dompet',
+            actor: $this->ownerUser,
+            autoApprove: true
+        );
+
+        DivisionSavingService::updateTransaction($tx, [
+            'wallet_id' => $walletB->id,
+            'transaction_type' => 'credit',
+            'amount' => 250_000,
+            'transaction_date' => $tx->transaction_date->toDateString(),
+            'description' => 'Dipindahkan ke Dompet B',
+            'edit_reason' => 'Koreksi alokasi dompet',
+        ], $this->ownerUser);
+
+        $this->assertEquals(0, (float) $walletA->fresh()->current_balance);
+        $this->assertEquals(250_000, (float) $walletB->fresh()->current_balance);
+        $this->assertEquals($walletB->id, $tx->fresh()->wallet_id);
+    }
+
+    public function test_admin_can_edit_own_pending_but_not_approved_or_rejected(): void
+    {
+        $wallet = DivisionWallet::create([
+            'division_id' => $this->div1->id,
+            'title' => 'Kas Tim',
+            'current_balance' => 100_000,
+            'created_by' => $this->adminDiv1->id,
+        ]);
+
+        $pendingTx = DivisionSavingService::recordTransaction(
+            divisionId: $this->div1->id,
+            walletOrTitle: $wallet,
+            type: 'credit',
+            amount: 50_000,
+            description: 'Pengajuan awal admin',
+            actor: $this->adminDiv1
+        );
+
+        Livewire::actingAs($this->adminDiv1)
+            ->test(DivisionSavingComponent::class)
+            ->call('openEditTransactionModal', $pendingTx->id)
+            ->set('edit_amount', '75.000')
+            ->set('edit_description', 'Revisi pengajuan admin')
+            ->call('saveEditedTransaction')
+            ->assertHasNoErrors()
+            ->assertDispatched('notify');
+
+        $this->assertEquals(75_000, (float) $pendingTx->fresh()->amount);
+        $this->assertEquals(100_000, (float) $wallet->fresh()->current_balance);
+
+        // Approved transaction cannot be edited by Admin
+        $approvedTx = DivisionSavingService::approveTransaction($pendingTx, $this->ownerUser);
+        $this->expectException(\Illuminate\Auth\Access\AuthorizationException::class);
+        DivisionSavingService::updateTransaction($approvedTx, [
+            'amount' => 10_000,
+            'description' => 'Coba ubah approved',
+            'edit_reason' => 'Tidak berwenang',
+        ], $this->adminDiv1);
+    }
+
+    public function test_large_amount_requires_explicit_confirmation_checkbox(): void
+    {
+        $wallet = DivisionWallet::create([
+            'division_id' => $this->div1->id,
+            'title' => 'Kas Besar',
+            'current_balance' => 0,
+            'created_by' => $this->ownerUser->id,
+        ]);
+
+        Livewire::actingAs($this->ownerUser)
+            ->test(DivisionSavingComponent::class)
+            ->call('openTransactionModal', $wallet->id, 'credit')
+            ->set('form_amount', '100.000.000')
+            ->set('form_description', 'Setoran besar tanpa centang konfirmasi')
+            ->call('saveTransaction')
+            ->assertHasErrors(['form_confirm_large_amount']);
+
+        $this->assertEquals(0, (float) $wallet->fresh()->current_balance);
+
+        Livewire::actingAs($this->ownerUser)
+            ->test(DivisionSavingComponent::class)
+            ->call('openTransactionModal', $wallet->id, 'credit')
+            ->set('form_amount', '100.000.000,00')
+            ->set('form_description', 'Setoran besar terkonfirmasi')
+            ->set('form_confirm_large_amount', true)
+            ->call('saveTransaction')
+            ->assertHasNoErrors()
+            ->assertDispatched('notify');
+
+        $this->assertEquals(100_000_000, (float) $wallet->fresh()->current_balance);
+    }
+
+    public function test_rejected_transaction_cannot_be_edited(): void
+    {
+        $wallet = DivisionWallet::create([
+            'division_id' => $this->div1->id,
+            'title' => 'Kas Uji',
+            'current_balance' => 100_000,
+            'created_by' => $this->adminDiv1->id,
+        ]);
+
+        $pendingTx = DivisionSavingService::recordTransaction(
+            divisionId: $this->div1->id,
+            walletOrTitle: $wallet,
+            type: 'credit',
+            amount: 50_000,
+            description: 'Pengajuan ditolak',
+            actor: $this->adminDiv1
+        );
+        DivisionSavingService::rejectTransaction($pendingTx, $this->ownerUser, 'Tidak sesuai');
+
+        $this->expectException(\RuntimeException::class);
+        DivisionSavingService::updateTransaction($pendingTx, [
+            'amount' => 50_000,
+            'description' => 'Coba edit rejected',
+        ], $this->ownerUser);
+    }
 }

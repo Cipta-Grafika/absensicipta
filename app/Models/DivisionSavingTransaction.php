@@ -31,6 +31,9 @@ class DivisionSavingTransaction extends Model
         'rejected_by',
         'rejected_at',
         'rejection_note',
+        'updated_by',
+        'last_edited_at',
+        'last_edit_note',
     ];
 
     protected $casts = [
@@ -40,7 +43,19 @@ class DivisionSavingTransaction extends Model
         'transaction_date' => 'date',
         'approved_at' => 'datetime',
         'rejected_at' => 'datetime',
+        'last_edited_at' => 'datetime',
     ];
+
+    public static function hasEditAuditColumns(): bool
+    {
+        try {
+            return \Illuminate\Support\Facades\Schema::hasColumn('division_saving_transactions', 'updated_by')
+                && \Illuminate\Support\Facades\Schema::hasColumn('division_saving_transactions', 'last_edited_at')
+                && \Illuminate\Support\Facades\Schema::hasColumn('division_saving_transactions', 'last_edit_note');
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
 
     public function division(): BelongsTo
     {
@@ -65,6 +80,11 @@ class DivisionSavingTransaction extends Model
     public function rejector(): BelongsTo
     {
         return $this->belongsTo(User::class, 'rejected_by');
+    }
+
+    public function editor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'updated_by');
     }
 
     // Scopes

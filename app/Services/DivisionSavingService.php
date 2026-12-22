@@ -9,12 +9,188 @@ use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use RuntimeException;
 
 class DivisionSavingService
 {
+    public const MIN_AMOUNT = 1000;
+    public const MAX_AMOUNT = 999_999_999_999;
+    public const LARGE_AMOUNT_THRESHOLD = 50_000_000;
+
+    /**
+     * Parsing nominal Rupiah yang aman dan tahan salah format (pemisah ribuan titik/koma, desimal ,00/.00, prefix Rp).
+     * Menolak nilai negatif, pecahan non-nol (sen), karakter tidak valid, atau melebihi batas maksimum.
+     */
+    public static function parseAmount(mixed $raw): int
+    {
+        if ($raw === null || $raw === '') {
+            return 0;
+        }
+
+        if (is_int($raw)) {
+            if ($raw < 0) {
+                throw new InvalidArgumentException('Nominal transaksi tidak boleh bernilai negatif.');
+            }
+            if ($raw > self::MAX_AMOUNT) {
+                throw new InvalidArgumentException('Nominal transaksi melebihi batas maksimum (Rp 999.999.999.999).');
+            }
+            return $raw;
+        }
+
+        if (is_float($raw)) {
+            if (is_nan($raw) || is_infinite($raw)) {
+                throw new InvalidArgumentException('Nominal transaksi tidak valid.');
+            }
+            if ($raw < 0) {
+                throw new InvalidArgumentException('Nominal transaksi tidak boleh bernilai negatif.');
+            }
+            if (abs($raw - round($raw)) > 0.0001) {
+                throw new InvalidArgumentException('Nominal harus berupa angka bulat Rupiah tanpa pecahan desimal (sen).');
+            }
+            $intVal = (int) round($raw);
+            if ($intVal > self::MAX_AMOUNT) {
+                throw new InvalidArgumentException('Nominal transaksi melebihi batas maksimum (Rp 999.999.999.999).');
+            }
+            return $intVal;
+        }
+
+        $str = trim((string) $raw);
+        if ($str === '') {
+            return 0;
+        }
+
+        // Hapus prefix mata uang, spasi, dan akhiran ",-"
+        $str = preg_replace('/^(?:rp|idr)\.?\s*/i', '', $str);
+        $str = preg_replace('/[\s\x{00A0}]+/u', '', $str);
+        $str = preg_replace('/,-$/', '', $str);
+
+        if ($str === '' || $str === null) {
+            return 0;
+        }
+
+        if (str_starts_with($str, '-')) {
+            throw new InvalidArgumentException('Nominal transaksi tidak boleh bernilai negatif.');
+        }
+
+        $hasDot = str_contains($str, '.');
+        $hasComma = str_contains($str, ',');
+
+        if ($hasDot && $hasComma) {
+            $lastDot = strrpos($str, '.');
+            $lastComma = strrpos($str, ',');
+            $decimalPos = max($lastDot, $lastComma);
+            $intPart = substr($str, 0, $decimalPos);
+            $decPart = substr($str, $decimalPos + 1);
+
+            if (!preg_match('/^0*$/', $decPart)) {
+                throw new InvalidArgumentException('Nominal harus berupa angka bulat Rupiah tanpa pecahan desimal (sen).');
+            }
+            $digits = str_replace(['.', ','], '', $intPart);
+        } elseif ($hasComma) {
+            if (preg_match('/,(\d{1,2})$/', $str, $matches)) {
+                if (!preg_match('/^0*$/', $matches[1])) {
+                    throw new InvalidArgumentException('Nominal harus berupa angka bulat Rupiah tanpa pecahan desimal (sen).');
+                }
+                $digits = substr($str, 0, -(strlen($matches[1]) + 1));
+                $digits = str_replace(',', '', $digits);
+            } else {
+                $digits = str_replace(',', '', $str);
+            }
+        } elseif ($hasDot) {
+            if (preg_match('/\.(\d{1,2})$/', $str, $matches)) {
+                if (!preg_match('/^0*$/', $matches[1])) {
+                    throw new InvalidArgumentException('Nominal harus berupa angka bulat Rupiah tanpa pecahan desimal (sen).');
+                }
+                $digits = substr($str, 0, -(strlen($matches[1]) + 1));
+                $digits = str_replace('.', '', $digits);
+            } else {
+                $digits = str_replace('.', '', $str);
+            }
+        } else {
+            $digits = $str;
+        }
+
+        if ($digits === '' || !preg_match('/^\d+$/', $digits)) {
+            throw new InvalidArgumentException('Format nominal tidak valid. Gunakan angka bulat Rupiah saja.');
+        }
+
+        $digits = ltrim($digits, '0');
+        if ($digits === '') {
+            return 0;
+        }
+
+        // Cegah integer overflow sebelum cast
+        if (strlen($digits) > 12) {
+            throw new InvalidArgumentException('Nominal transaksi melebihi batas maksimum (Rp 999.999.999.999).');
+        }
+
+        $intVal = (int) $digits;
+        if ($intVal > self::MAX_AMOUNT) {
+            throw new InvalidArgumentException('Nominal transaksi melebihi batas maksimum (Rp 999.999.999.999).');
+        }
+
+        return $intVal;
+    }
+
+    /**
+     * Konversi nominal integer Rupiah ke ejaan bahasa Indonesia (Terbilang) untuk verifikasi anti salah ketik.
+     */
+    public static function terbilang(int $number): string
+    {
+        if ($number < 0) {
+            return 'Minus ' . self::terbilang(abs($number));
+        }
+        if ($number === 0) {
+            return 'Nol';
+        }
+
+        $words = [
+            '', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan',
+            'Sepuluh', 'Sebelas',
+        ];
+
+        if ($number < 12) {
+            return $words[$number];
+        }
+        if ($number < 20) {
+            return self::terbilang($number - 10) . ' Belas';
+        }
+        if ($number < 100) {
+            $rem = $number % 10;
+            return self::terbilang(intdiv($number, 10)) . ' Puluh' . ($rem ? ' ' . self::terbilang($rem) : '');
+        }
+        if ($number < 200) {
+            $rem = $number - 100;
+            return 'Seratus' . ($rem ? ' ' . self::terbilang($rem) : '');
+        }
+        if ($number < 1000) {
+            $rem = $number % 100;
+            return self::terbilang(intdiv($number, 100)) . ' Ratus' . ($rem ? ' ' . self::terbilang($rem) : '');
+        }
+        if ($number < 2000) {
+            $rem = $number - 1000;
+            return 'Seribu' . ($rem ? ' ' . self::terbilang($rem) : '');
+        }
+        if ($number < 1_000_000) {
+            $rem = $number % 1000;
+            return self::terbilang(intdiv($number, 1000)) . ' Ribu' . ($rem ? ' ' . self::terbilang($rem) : '');
+        }
+        if ($number < 1_000_000_000) {
+            $rem = $number % 1_000_000;
+            return self::terbilang(intdiv($number, 1_000_000)) . ' Juta' . ($rem ? ' ' . self::terbilang($rem) : '');
+        }
+        if ($number < 1_000_000_000_000) {
+            $rem = $number % 1_000_000_000;
+            return self::terbilang(intdiv($number, 1_000_000_000)) . ' Miliar' . ($rem ? ' ' . self::terbilang($rem) : '');
+        }
+
+        $rem = $number % 1_000_000_000_000;
+        return self::terbilang(intdiv($number, 1_000_000_000_000)) . ' Triliun' . ($rem ? ' ' . self::terbilang($rem) : '');
+    }
+
     /**
      * Cari dompet berdasarkan judul di divisi bersangkutan, atau buat baru jika belum ada.
      */
@@ -52,7 +228,7 @@ class DivisionSavingService
         int $divisionId,
         string|DivisionWallet $walletOrTitle,
         string $type,
-        float $amount,
+        int|float|string $amount,
         string $description,
         User $actor,
         ?string $transactionDate = null,
@@ -64,9 +240,11 @@ class DivisionSavingService
             throw new AuthorizationException("User tidak memiliki wewenang mencatat transaksi di divisi {$divisionId}.");
         }
 
-        if ($amount <= 0) {
-            throw new InvalidArgumentException('Nominal transaksi harus lebih besar dari Rp 0.');
+        $parsedAmount = self::parseAmount($amount);
+        if ($parsedAmount < self::MIN_AMOUNT) {
+            throw new InvalidArgumentException('Nominal transaksi minimal Rp ' . number_format(self::MIN_AMOUNT, 0, ',', '.') . '.');
         }
+        $amount = (float) $parsedAmount;
 
         $type = strtolower(trim($type));
         if (!in_array($type, ['credit', 'debit'])) {
@@ -264,19 +442,219 @@ class DivisionSavingService
     }
 
     /**
+     * Self-healing: Rekonsiliasi saldo dompet & seluruh snapshot balance_before / balance_after secara kronologis.
+     * Wajib dipanggil di dalam DB::transaction jika ingin rollback otomatis saat terjadi overdraft.
+     */
+    public static function recalculateWalletTimeline(string $walletId, bool $enforceNoOverdraft = true, ?string $actorId = null): float
+    {
+        $wallet = DivisionWallet::where('id', $walletId)->lockForUpdate()->firstOrFail();
+
+        $approvedTransactions = DivisionSavingTransaction::where('wallet_id', $walletId)
+            ->where('status', 'approved')
+            ->orderBy('transaction_date', 'asc')
+            ->orderBy('created_at', 'asc')
+            ->orderBy('id', 'asc')
+            ->lockForUpdate()
+            ->get();
+
+        $running = 0.0;
+
+        foreach ($approvedTransactions as $item) {
+            $amt = (float) $item->amount;
+            $before = $running;
+            $after = $item->transaction_type === 'credit'
+                ? ($before + $amt)
+                : ($before - $amt);
+
+            if ($enforceNoOverdraft && $after < -0.009) {
+                $shortfall = 'Rp ' . number_format(abs($after), 0, ',', '.');
+                throw new RuntimeException(
+                    "Perubahan dibatalkan: saldo dompet '{$wallet->title}' akan menjadi minus ({$shortfall}) pada transaksi {$item->transaction_code} tanggal {$item->transaction_date?->format('d/m/Y')}."
+                );
+            }
+
+            if (
+                $item->balance_before === null
+                || $item->balance_after === null
+                || abs((float) $item->balance_before - $before) > 0.009
+                || abs((float) $item->balance_after - $after) > 0.009
+            ) {
+                DB::table('division_saving_transactions')
+                    ->where('id', $item->id)
+                    ->update([
+                        'balance_before' => $before,
+                        'balance_after' => $after,
+                    ]);
+            }
+
+            $running = $after;
+        }
+
+        $finalBalance = max(0.0, $running);
+        $wallet->current_balance = $finalBalance;
+        if ($actorId) {
+            $wallet->updated_by = $actorId;
+        }
+        $wallet->save();
+
+        return $finalBalance;
+    }
+
+    /**
+     * Edit transaksi mutasi tabungan divisi secara aman (atomik + pessimistic locking + audit trail).
+     * - ADMIN: Hanya dapat mengedit pengajuan 'pending' miliknya sendiri pada divisinya.
+     * - OWNER / SUPERADMIN: Dapat mengedit transaksi 'pending' maupun 'approved' (wajib menyertakan alasan perubahan untuk 'approved').
+     * - Transaksi 'rejected' tidak dapat diedit (tetap sebagai arsip audit).
+     */
+    public static function updateTransaction(
+        string|DivisionSavingTransaction $transaction,
+        array $data,
+        User $actor
+    ): DivisionSavingTransaction {
+        $txId = $transaction instanceof DivisionSavingTransaction ? $transaction->id : $transaction;
+        $oldProofToDelete = null;
+
+        $updatedTx = DB::transaction(function () use ($txId, $data, $actor, &$oldProofToDelete) {
+            $tx = DivisionSavingTransaction::where('id', $txId)->lockForUpdate()->firstOrFail();
+
+            if (!$actor->isOwner && !$actor->isSuperadmin && !$actor->hasDivisionAccess($tx->division_id)) {
+                throw new AuthorizationException('Anda tidak memiliki wewenang mengedit transaksi di divisi ini.');
+            }
+
+            if ($tx->status === 'rejected') {
+                throw new RuntimeException("Transaksi {$tx->transaction_code} berstatus 'rejected' dan tidak dapat diedit. Silakan ajukan transaksi baru.");
+            }
+
+            $isOwnerOrSuperadmin = $actor->isOwner || $actor->isSuperadmin;
+
+            if ($tx->status === 'approved' && !$isOwnerOrSuperadmin) {
+                throw new AuthorizationException('Hanya Owner atau Superadmin yang dapat mengedit transaksi yang sudah disetujui.');
+            }
+
+            if ($tx->status === 'pending' && !$isOwnerOrSuperadmin && $tx->created_by !== $actor->id) {
+                throw new AuthorizationException('Admin hanya dapat mengedit pengajuan pending miliknya sendiri.');
+            }
+
+            $newAmount = self::parseAmount($data['amount'] ?? 0);
+            if ($newAmount < self::MIN_AMOUNT) {
+                throw new InvalidArgumentException('Nominal transaksi minimal Rp ' . number_format(self::MIN_AMOUNT, 0, ',', '.') . '.');
+            }
+
+            $newType = strtolower(trim((string) ($data['transaction_type'] ?? $tx->transaction_type)));
+            if (!in_array($newType, ['credit', 'debit'], true)) {
+                throw new InvalidArgumentException("Tipe transaksi '{$newType}' tidak valid. Harus 'credit' atau 'debit'.");
+            }
+
+            $newDateObj = !empty($data['transaction_date'])
+                ? Carbon::parse($data['transaction_date'])
+                : ($tx->transaction_date ? Carbon::parse($tx->transaction_date) : now());
+
+            $newDescription = trim((string) ($data['description'] ?? ''));
+            if (mb_strlen($newDescription) < 3) {
+                throw new InvalidArgumentException('Keterangan transaksi minimal 3 karakter.');
+            }
+
+            $newReference = isset($data['reference_number']) && trim((string) $data['reference_number']) !== ''
+                ? trim((string) $data['reference_number'])
+                : null;
+
+            $editReason = isset($data['edit_reason']) ? trim((string) $data['edit_reason']) : '';
+            if ($tx->status === 'approved' && mb_strlen($editReason) < 3) {
+                throw new InvalidArgumentException('Alasan koreksi/edit wajib diisi (minimal 3 karakter) untuk transaksi yang sudah disetujui.');
+            }
+
+            $oldWalletId = $tx->wallet_id;
+            $newWalletId = !empty($data['wallet_id']) ? (string) $data['wallet_id'] : $oldWalletId;
+
+            if (!empty($data['new_wallet_title']) && trim((string) $data['new_wallet_title']) !== '') {
+                $targetWallet = self::findOrCreateWallet($tx->division_id, trim((string) $data['new_wallet_title']), $actor);
+                $newWalletId = $targetWallet->id;
+            }
+
+            // Lock wallets secara terurut untuk menghindari deadlock
+            $walletIdsToLock = array_values(array_unique([$oldWalletId, $newWalletId]));
+            sort($walletIdsToLock);
+            $lockedWallets = DivisionWallet::whereIn('id', $walletIdsToLock)
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            if (!$lockedWallets->has($newWalletId)) {
+                throw new InvalidArgumentException('Dompet alokasi tujuan tidak ditemukan.');
+            }
+
+            $targetWallet = $lockedWallets->get($newWalletId);
+            if ((int) $targetWallet->division_id !== (int) $tx->division_id) {
+                throw new AuthorizationException('Dompet alokasi tujuan harus berada di divisi yang sama.');
+            }
+
+            // Audit ringkas perubahan nilai untuk keterlacakan
+            $changes = [];
+            if ((float) $tx->amount != (float) $newAmount) {
+                $changes[] = 'Nominal: Rp ' . number_format((float) $tx->amount, 0, ',', '.') . ' → Rp ' . number_format($newAmount, 0, ',', '.');
+            }
+            if ($tx->transaction_type !== $newType) {
+                $changes[] = 'Tipe: ' . strtoupper($tx->transaction_type) . ' → ' . strtoupper($newType);
+            }
+            if ($oldWalletId !== $newWalletId) {
+                $oldWalletTitle = $lockedWallets->get($oldWalletId)?->title ?? '-';
+                $changes[] = "Dompet: {$oldWalletTitle} → {$targetWallet->title}";
+            }
+            if ($tx->transaction_date?->toDateString() !== $newDateObj->toDateString()) {
+                $changes[] = 'Tanggal: ' . ($tx->transaction_date?->format('d/m/Y') ?? '-') . ' → ' . $newDateObj->format('d/m/Y');
+            }
+
+            $updatePayload = [
+                'wallet_id' => $newWalletId,
+                'transaction_type' => $newType,
+                'amount' => $newAmount,
+                'transaction_date' => $newDateObj->toDateString(),
+                'description' => $newDescription,
+                'reference_number' => $newReference,
+            ];
+
+            if (!empty($data['proof_attachment_path'])) {
+                if ($tx->proof_attachment_path && $tx->proof_attachment_path !== $data['proof_attachment_path']) {
+                    $oldProofToDelete = $tx->proof_attachment_path;
+                }
+                $updatePayload['proof_attachment_path'] = $data['proof_attachment_path'];
+            }
+
+            if (DivisionSavingTransaction::hasEditAuditColumns()) {
+                $summaryText = !empty($changes) ? implode('; ', $changes) : 'Perubahan detail transaksi';
+                $note = $editReason !== '' ? "{$editReason} ({$summaryText})" : $summaryText;
+                $updatePayload['updated_by'] = $actor->id;
+                $updatePayload['last_edited_at'] = Carbon::now();
+                $updatePayload['last_edit_note'] = $note;
+            }
+
+            $tx->update($updatePayload);
+
+            // Jika status 'approved', hitung ulang snapshot balance_before / balance_after & saldo dompet
+            if ($tx->status === 'approved') {
+                foreach ($walletIdsToLock as $wId) {
+                    self::recalculateWalletTimeline($wId, true, $actor->id);
+                }
+            }
+
+            return $tx->fresh(['wallet', 'creator', 'approver', 'editor']);
+        });
+
+        // Hapus bukti lama setelah DB transaction benar-benar commit
+        if ($oldProofToDelete && Storage::disk('public')->exists($oldProofToDelete)) {
+            Storage::disk('public')->delete($oldProofToDelete);
+        }
+
+        return $updatedTx;
+    }
+
+    /**
      * Self-healing: Rekonsiliasi saldo dompet terhadap riwayat mutasi yang berstatus 'approved'
      */
     public static function reconcileWallet(string $walletId): void
     {
         DB::transaction(function () use ($walletId) {
-            $wallet = DivisionWallet::where('id', $walletId)->lockForUpdate()->firstOrFail();
-            $calculatedBalance = (float) DivisionSavingTransaction::where('wallet_id', $walletId)
-                ->where('status', 'approved')
-                ->selectRaw("SUM(CASE WHEN transaction_type = 'credit' THEN amount ELSE -amount END) as net_balance")
-                ->value('net_balance') ?? 0.0;
-
-            $wallet->current_balance = max(0, $calculatedBalance);
-            $wallet->save();
+            self::recalculateWalletTimeline($walletId, false);
         });
     }
 

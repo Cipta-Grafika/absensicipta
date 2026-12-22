@@ -33,7 +33,85 @@
   </div>
 </x-slot>
 
-<div class="pt-3.5 pb-6 sm:py-6" x-data="{ filterOpen: false }" @open-filter.window="filterOpen = true" @open-transaction-modal.window="$wire.openTransactionModal()" @change-division.window="$wire.handleDivisionChange($event.detail.id)">
+<div class="pt-3.5 pb-6 sm:py-6" x-data="{
+  filterOpen: false,
+  formatIdr(num) {
+    if (num === null || num === undefined || num === '') return '';
+    const n = Math.trunc(Number(num));
+    if (!Number.isFinite(n) || n <= 0) return '';
+    return new Intl.NumberFormat('id-ID').format(n);
+  },
+  terbilangId(n) {
+    n = Math.trunc(Number(n) || 0);
+    if (n < 0) return 'Minus ' + this.terbilangId(Math.abs(n));
+    if (n === 0) return 'Nol';
+    const s = ['', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan', 'Sepuluh', 'Sebelas'];
+    if (n < 12) return s[n];
+    if (n < 20) return this.terbilangId(n - 10) + ' Belas';
+    if (n < 100) return this.terbilangId(Math.floor(n / 10)) + ' Puluh' + (n % 10 ? ' ' + this.terbilangId(n % 10) : '');
+    if (n < 200) return 'Seratus' + (n - 100 ? ' ' + this.terbilangId(n - 100) : '');
+    if (n < 1000) return this.terbilangId(Math.floor(n / 100)) + ' Ratus' + (n % 100 ? ' ' + this.terbilangId(n % 100) : '');
+    if (n < 2000) return 'Seribu' + (n - 1000 ? ' ' + this.terbilangId(n - 1000) : '');
+    if (n < 1000000) return this.terbilangId(Math.floor(n / 1000)) + ' Ribu' + (n % 1000 ? ' ' + this.terbilangId(n % 1000) : '');
+    if (n < 1000000000) return this.terbilangId(Math.floor(n / 1000000)) + ' Juta' + (n % 1000000 ? ' ' + this.terbilangId(n % 1000000) : '');
+    if (n < 1000000000000) return this.terbilangId(Math.floor(n / 1000000000)) + ' Miliar' + (n % 1000000000 ? ' ' + this.terbilangId(n % 1000000000) : '');
+    return this.terbilangId(Math.floor(n / 1000000000000)) + ' Triliun' + (n % 1000000000000 ? ' ' + this.terbilangId(n % 1000000000000) : '');
+  },
+  parsePastedRupiah(raw, maxAmt) {
+    let str = String(raw || '').trim();
+    if (!str) return { value: null, error: '' };
+    str = str.replace(/^(?:rp|idr)\.?\s*/i, '').replace(/[\s\u00A0]+/g, '').replace(/,-$/, '');
+    if (!str) return { value: null, error: '' };
+    if (str.startsWith('-')) return { value: null, error: 'Nominal tidak boleh bernilai negatif.' };
+    const hasDot = str.includes('.');
+    const hasComma = str.includes(',');
+    let digits = '';
+    if (hasDot && hasComma) {
+      const decPos = Math.max(str.lastIndexOf('.'), str.lastIndexOf(','));
+      const intPart = str.slice(0, decPos);
+      const decPart = str.slice(decPos + 1);
+      if (!/^0*$/.test(decPart)) {
+        return { value: null, error: 'Nominal harus angka bulat Rupiah tanpa pecahan desimal (sen).' };
+      }
+      digits = intPart.replace(/[.,]/g, '');
+    } else if (hasComma) {
+      const m = str.match(/,(\d{1,2})$/);
+      if (m) {
+        if (!/^0*$/.test(m[1])) {
+          return { value: null, error: 'Nominal harus angka bulat Rupiah tanpa pecahan desimal (sen).' };
+        }
+        digits = str.slice(0, -(m[1].length + 1)).replace(/,/g, '');
+      } else {
+        digits = str.replace(/,/g, '');
+      }
+    } else if (hasDot) {
+      const m = str.match(/\.(\d{1,2})$/);
+      if (m) {
+        if (!/^0*$/.test(m[1])) {
+          return { value: null, error: 'Nominal harus angka bulat Rupiah tanpa pecahan desimal (sen).' };
+        }
+        digits = str.slice(0, -(m[1].length + 1)).replace(/\./g, '');
+      } else {
+        digits = str.replace(/\./g, '');
+      }
+    } else {
+      digits = str;
+    }
+    if (!digits || !/^\d+$/.test(digits)) {
+      return { value: null, error: 'Format nominal tempelan tidak valid. Gunakan angka bulat Rupiah saja.' };
+    }
+    digits = digits.replace(/^0+/, '');
+    if (!digits) return { value: null, error: '' };
+    if (digits.length > 12) {
+      return { value: null, error: 'Nominal melebihi batas maksimum (Rp 999.999.999.999 / 12 digit).' };
+    }
+    const num = parseInt(digits, 10);
+    if (num > maxAmt) {
+      return { value: null, error: 'Nominal melebihi batas maksimum (Rp 999.999.999.999).' };
+    }
+    return { value: num, error: '' };
+  }
+}" @open-filter.window="filterOpen = true" @open-transaction-modal.window="$wire.openTransactionModal()" @change-division.window="$wire.handleDivisionChange($event.detail.id)">
 
   <div class="w-full sm:px-6 lg:px-8">
 
@@ -592,6 +670,17 @@
                       </div>
                     @endif
 
+                    @if ($hasEditAuditColumns && $tx->last_edited_at && $tx->editor)
+                      <div class="text-[10px] text-amber-600 dark:text-amber-400 font-medium mt-0.5">
+                        ✎ Diedit: {{ $tx->editor->name }} ({{ $tx->last_edited_at->format('d/m/y H:i') }})
+                        @if ($tx->last_edit_note)
+                          <div class="text-[10px] text-gray-500 dark:text-gray-400 font-normal">
+                            {{ $tx->last_edit_note }}
+                          </div>
+                        @endif
+                      </div>
+                    @endif
+
                     @if ($tx->reference_number)
                       <div class="text-[10px] text-gray-400 font-mono">
                         Ref: {{ $tx->reference_number }}
@@ -612,12 +701,25 @@
                             <x-heroicon-s-x-mark class="h-3 w-3" />
                             Tolak
                           </button>
+                          <button type="button" wire:click="openEditTransactionModal('{{ $tx->id }}')" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-700 transition-colors cursor-pointer" title="Edit pengajuan">
+                            <x-heroicon-o-pencil-square class="h-3.5 w-3.5" />
+                            Edit
+                          </button>
                         @elseif ($tx->created_by === Auth::id())
+                          <button type="button" wire:click="openEditTransactionModal('{{ $tx->id }}')" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-700 transition-colors cursor-pointer" title="Edit pengajuan saya">
+                            <x-heroicon-o-pencil-square class="h-3.5 w-3.5" />
+                            Edit
+                          </button>
                           <button type="button" wire:click="cancelTransaction('{{ $tx->id }}')" wire:confirm="Batalkan pengajuan tabungan ini?" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-300 transition-colors cursor-pointer" title="Batalkan pengajuan saya">
                             <x-heroicon-o-trash class="h-3 w-3 text-red-500" />
                             Batal
                           </button>
                         @endif
+                      @elseif ($tx->status === 'approved' && $isOwnerOrSuperadmin)
+                        <button type="button" wire:click="openEditTransactionModal('{{ $tx->id }}')" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-700 transition-colors cursor-pointer" title="Koreksi transaksi (Owner)">
+                          <x-heroicon-o-pencil-square class="h-3.5 w-3.5" />
+                          Edit
+                        </button>
                       @endif
 
                       @if ($tx->proof_attachment_path)
@@ -771,24 +873,156 @@
           @endif
         </div>
 
-        <!-- Nominal Transaksi -->
-        <div>
-          <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">
-            Nominal Transaksi (Rp) <span class="text-red-500">*</span>
-          </label>
-          <div class="relative">
-            <span class="absolute left-3 top-2.5 text-xs font-bold text-gray-400">Rp</span>
-            <input type="number" step="1000" min="1000" wire:model.live="form_amount" placeholder="0" class="w-full pl-10 text-sm font-bold font-mono rounded-lg border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500" />
+        <!-- Nominal Transaksi (Smart Rupiah Formatter + Terbilang + Failsafe Konfirmasi) -->
+        @php
+          $formWalletBalances = $formWallets->pluck('current_balance', 'id')->map(fn($v) => (float) $v)->toArray();
+        @endphp
+        <div x-data="{
+          rawVal: @entangle('form_amount'),
+          confirmed: @entangle('form_confirm_large_amount'),
+          displayVal: '',
+          parseError: '',
+          maxAmt: {{ (int) $maxAmount }},
+          largeThreshold: {{ (int) $largeAmountThreshold }},
+          walletMode: @entangle('form_wallet_mode'),
+          walletId: @entangle('form_wallet_id'),
+          txType: @entangle('form_type'),
+          walletBalances: @js($formWalletBalances),
+          get numVal() {
+            const n = Number(this.rawVal);
+            return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+          },
+          get digitCount() {
+            return this.numVal > 0 ? String(this.numVal).length : 0;
+          },
+          get isLarge() {
+            return this.numVal >= this.largeThreshold;
+          },
+          get selectedWalletBalance() {
+            if (this.walletMode !== 'select' || !this.walletId) return null;
+            return Object.prototype.hasOwnProperty.call(this.walletBalances, this.walletId) ? Number(this.walletBalances[this.walletId]) : null;
+          },
+          get estimatedAfter() {
+            if (this.selectedWalletBalance === null || this.numVal <= 0) return null;
+            return this.txType === 'credit' ? (this.selectedWalletBalance + this.numVal) : (this.selectedWalletBalance - this.numVal);
+          },
+          init() {
+            this.displayVal = this.formatIdr(this.rawVal);
+            this.$watch('rawVal', (val) => {
+              this.displayVal = this.formatIdr(val);
+              if (!val) this.parseError = '';
+            });
+          },
+          onInput(e) {
+            const clean = e.target.value.replace(/\D/g, '').replace(/^0+/, '');
+            if (clean.length > 12) {
+              this.parseError = 'Maksimal 12 digit (Rp 999.999.999.999).';
+              e.target.value = this.displayVal;
+              return;
+            }
+            const num = clean ? parseInt(clean, 10) : null;
+            if (num !== null && num > this.maxAmt) {
+              this.parseError = 'Nominal melebihi batas maksimum (Rp 999.999.999.999).';
+              e.target.value = this.displayVal;
+              return;
+            }
+            if (num !== this.numVal) {
+              this.confirmed = false;
+            }
+            this.parseError = '';
+            this.rawVal = num;
+            this.displayVal = num ? this.formatIdr(num) : '';
+            e.target.value = this.displayVal;
+          },
+          onPaste(e) {
+            e.preventDefault();
+            const pasted = (e.clipboardData || window.clipboardData).getData('text');
+            const parsed = this.parsePastedRupiah(pasted, this.maxAmt);
+            if (parsed.error) {
+              this.parseError = parsed.error;
+              return;
+            }
+            if ((parsed.value || 0) !== this.numVal) {
+              this.confirmed = false;
+            }
+            this.parseError = '';
+            this.rawVal = parsed.value;
+            this.displayVal = parsed.value ? this.formatIdr(parsed.value) : '';
+            e.target.value = this.displayVal;
+          }
+        }" wire:key="create-amount-{{ $showTransactionModal ? 'open' : 'closed' }}">
+          <div class="flex items-center justify-between mb-1">
+            <label for="form_amount_input" class="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+              Nominal Transaksi (Rp) <span class="text-red-500">*</span>
+            </label>
+            <span x-show="numVal > 0" class="text-[10px] font-semibold text-gray-500 dark:text-gray-400">
+              <span x-text="digitCount"></span> digit
+            </span>
           </div>
+          <div class="relative">
+            <span class="pointer-events-none absolute left-3 top-2.5 text-xs font-bold text-gray-400">Rp</span>
+            <input
+              id="form_amount_input"
+              type="text"
+              inputmode="numeric"
+              autocomplete="off"
+              :value="displayVal"
+              @input="onInput($event)"
+              @paste="onPaste($event)"
+              placeholder="Contoh: 100.000.000"
+              class="w-full pl-10 pr-3 text-sm font-bold font-mono rounded-lg border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500"
+            />
+          </div>
+
+          <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+            Pemisah ribuan titik otomatis (tanpa sen/desimal). Aman saat tempel format <span class="font-mono">Rp 100.000.000,00</span>.
+          </p>
+
+          <!-- Error Parsing Lokal -->
+          <div x-show="parseError" x-cloak class="mt-1.5 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 dark:text-red-300" x-text="parseError"></div>
+
+          <!-- Live Terbilang & Estimasi Saldo -->
+          <div x-show="numVal > 0" x-cloak class="mt-2 rounded-lg border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/80 dark:bg-indigo-950/40 px-3 py-2 text-xs space-y-1">
+            <div class="flex flex-wrap items-baseline justify-between gap-2">
+              <span class="font-semibold text-indigo-700 dark:text-indigo-300">Terbilang:</span>
+              <span class="font-bold text-indigo-950 dark:text-indigo-100 font-mono">Rp <span x-text="formatIdr(numVal)"></span></span>
+            </div>
+            <div class="font-bold text-indigo-900 dark:text-indigo-100" x-text="terbilangId(numVal) + ' Rupiah'"></div>
+            <template x-if="estimatedAfter !== null">
+              <div class="pt-1 mt-1 border-t border-indigo-200 dark:border-indigo-800/60 flex items-center justify-between text-[11px]">
+                <span class="text-gray-600 dark:text-gray-300">Estimasi saldo dompet sesudah:</span>
+                <span class="font-mono font-bold" :class="estimatedAfter < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'" x-text="(estimatedAfter < 0 ? '-Rp ' : 'Rp ') + formatIdr(Math.abs(estimatedAfter))"></span>
+              </div>
+            </template>
+          </div>
+
+          <!-- Peringatan & Konfirmasi Wajib Nominal Besar (>= 50 Jt) -->
+          <div x-show="isLarge" x-cloak class="mt-2 rounded-lg border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+            <div class="flex items-start gap-2">
+              <x-heroicon-o-exclamation-triangle class="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <span class="font-bold block">Konfirmasi Nominal Besar (≥ Rp {{ number_format($largeAmountThreshold, 0, ',', '.') }})</span>
+                <span class="text-[11px]">Periksa kembali jumlah nol &amp; ejaan Terbilang di atas: <strong x-text="terbilangId(numVal) + ' Rupiah'"></strong>.</span>
+              </div>
+            </div>
+            <label class="flex items-start gap-2 cursor-pointer select-none pt-1 border-t border-amber-200 dark:border-amber-800/60">
+              <input type="checkbox" x-model="confirmed" class="mt-0.5 rounded border-amber-400 text-indigo-600 focus:ring-indigo-500">
+              <span class="text-[11px] font-semibold">Saya sudah memastikan nominal <span class="font-mono font-bold" x-text="'Rp ' + formatIdr(numVal)"></span> sudah benar.</span>
+            </label>
+          </div>
+
           <!-- Quick Amount Chips -->
           <div class="flex flex-wrap gap-1.5 mt-2">
-            <button type="button" wire:click="addAmount(100000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 border border-gray-200 dark:border-gray-700 cursor-pointer">+100rb</button>
-            <button type="button" wire:click="addAmount(500000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 border border-gray-200 dark:border-gray-700 cursor-pointer">+500rb</button>
-            <button type="button" wire:click="addAmount(1000000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 border border-gray-200 dark:border-gray-700 cursor-pointer">+1 Jt</button>
-            <button type="button" wire:click="addAmount(2500000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 border border-gray-200 dark:border-gray-700 cursor-pointer">+2.5 Jt</button>
-            <button type="button" wire:click="addAmount(5000000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 border border-gray-200 dark:border-gray-700 cursor-pointer">+500 Jt</button>
+            <button type="button" wire:click="addAmount(100000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+100rb</button>
+            <button type="button" wire:click="addAmount(500000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+500rb</button>
+            <button type="button" wire:click="addAmount(1000000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+1 Jt</button>
+            <button type="button" wire:click="addAmount(2500000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+2.5 Jt</button>
+            <button type="button" wire:click="addAmount(5000000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+5 Jt</button>
+            <button type="button" wire:click="addAmount(10000000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+10 Jt</button>
+            <button type="button" wire:click="resetAmount" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900 border border-rose-200 dark:border-rose-800 cursor-pointer">Reset</button>
           </div>
           <x-input-error for="form_amount" class="mt-1 text-xs" />
+          <x-input-error for="form_confirm_large_amount" class="mt-1 text-xs" />
         </div>
 
         <!-- Tanggal & No Referensi -->
@@ -853,6 +1087,347 @@
             {{ $isOwnerOrSuperadmin && $form_auto_approve ? 'Simpan & Setujui' : 'Kirim Pengajuan' }}
           </span>
           <span wire:loading wire:target="saveTransaction">Memproses...</span>
+        </x-button>
+      </div>
+    </x-slot>
+  </x-dialog-modal>
+
+  <!-- MODAL EDIT / KOREKSI TRANSAKSI MUTASI -->
+  <x-dialog-modal wire:model.live="showEditTxModal" maxWidth="xl">
+    <x-slot name="title">
+      <div class="flex items-center gap-2">
+        <div class="rounded-lg p-2 bg-amber-100 text-amber-600 dark:bg-amber-950 dark:text-amber-400">
+          <x-heroicon-o-pencil-square class="h-5 w-5" />
+        </div>
+        <div>
+          <h3 class="text-base font-bold text-gray-900 dark:text-gray-100">
+            {{ $editingTx?->status === 'approved' ? 'Koreksi Transaksi Mutasi (Owner)' : 'Edit Pengajuan Mutasi' }}
+          </h3>
+          <p class="text-xs text-gray-500 dark:text-gray-400">
+            {{ $editingTx?->transaction_code ?? '-' }} • {{ $editingTx?->division?->name ?? '-' }}
+          </p>
+        </div>
+      </div>
+    </x-slot>
+
+    <x-slot name="content">
+      @if ($editingTx)
+        @php
+          $editWalletBalances = $editWallets->pluck('current_balance', 'id')->map(fn($v) => (float) $v)->toArray();
+          $oldAmountInt = (int) round((float) $editingTx->amount);
+          $oldWalletIdStr = (string) $editingTx->wallet_id;
+          $oldIsApproved = $editingTx->status === 'approved';
+          $oldTxType = $editingTx->transaction_type;
+        @endphp
+        <div class="space-y-4">
+          @if ($editErrorMessage)
+            <div class="p-3 rounded-lg bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-800 text-xs text-red-600 dark:text-red-300 font-medium">
+              {{ $editErrorMessage }}
+            </div>
+          @endif
+
+          @if ($oldIsApproved)
+            <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2.5">
+              <x-heroicon-o-exclamation-triangle class="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <span class="font-bold block">Koreksi Transaksi Sudah Disetujui</span>
+                Sistem akan mengunci dompet terkait, memvalidasi tidak ada saldo minus secara kronologis, dan menghitung ulang seluruh snapshot saldo sesudah secara otomatis.
+              </div>
+            </div>
+          @endif
+
+          <!-- Divisi Terkunci -->
+          <div>
+            <label class="block text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">
+              Divisi
+            </label>
+            <div class="px-3 py-2 bg-gray-100 dark:bg-gray-800 rounded-lg text-xs font-bold text-gray-700 dark:text-gray-300 flex items-center justify-between border border-gray-200 dark:border-gray-700">
+              <span class="flex items-center gap-1.5">
+                <x-heroicon-o-lock-closed class="h-3.5 w-3.5 text-gray-400" />
+                {{ $editingTx->division?->name ?? '-' }}
+              </span>
+              @if ($oldIsApproved)
+                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">Disetujui</span>
+              @else
+                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800">Menunggu</span>
+              @endif
+            </div>
+          </div>
+
+          <!-- Tipe Transaksi -->
+          <div>
+            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1.5">
+              Jenis Transaksi <span class="text-red-500">*</span>
+            </label>
+            <div class="grid grid-cols-2 gap-3">
+              <button type="button" wire:click="$set('edit_type', 'credit')" class="py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer {{ $edit_type === 'credit' ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm' : 'bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700' }}">
+                <x-heroicon-o-arrow-down-left class="h-4 w-4" />
+                🟢 Uang Masuk (Credit)
+              </button>
+              <button type="button" wire:click="$set('edit_type', 'debit')" class="py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer {{ $edit_type === 'debit' ? 'bg-rose-600 text-white border-rose-600 shadow-sm' : 'bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700' }}">
+                <x-heroicon-o-arrow-up-right class="h-4 w-4" />
+                🔴 Pengeluaran (Debit)
+              </button>
+            </div>
+          </div>
+
+          <!-- Dompet Alokasi -->
+          <div class="border border-gray-200 dark:border-gray-700 rounded-xl p-3.5 bg-gray-50/40 dark:bg-gray-800/30 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                Dompet Alokasi <span class="text-red-500">*</span>
+              </label>
+              <div class="flex items-center gap-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 p-0.5 rounded-lg">
+                <button type="button" wire:click="$set('edit_wallet_mode', 'select')" class="px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer {{ $edit_wallet_mode === 'select' ? 'bg-indigo-600 text-white' : 'text-gray-600 dark:text-gray-400 hover:text-gray-900' }}">
+                  Pilih yang Ada
+                </button>
+                <button type="button" wire:click="$set('edit_wallet_mode', 'new')" class="px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer {{ $edit_wallet_mode === 'new' ? 'bg-indigo-600 text-white' : 'text-gray-600 dark:text-gray-400 hover:text-gray-900' }}">
+                  + Buat Baru
+                </button>
+              </div>
+            </div>
+
+            @if ($edit_wallet_mode === 'select')
+              <select wire:model.live="edit_wallet_id" class="w-full text-xs font-medium rounded-lg border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500">
+                @foreach ($editWallets as $w)
+                  <option value="{{ $w->id }}">{{ $w->title }} (Saldo Riil: {{ $w->formatted_balance }})</option>
+                @endforeach
+              </select>
+              <x-input-error for="edit_wallet_id" class="mt-1 text-xs" />
+            @else
+              <input type="text" wire:model.live="edit_new_wallet_title" placeholder="Ketik nama dompet baru pada divisi ini" class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500" />
+              <x-input-error for="edit_new_wallet_title" class="mt-1 text-xs" />
+            @endif
+          </div>
+
+          <!-- Nominal Koreksi (Smart Rupiah Formatter + Perbandingan Lama vs Baru + Terbilang) -->
+          <div x-data="{
+            rawVal: @entangle('edit_amount'),
+            confirmed: @entangle('edit_confirm_large_amount'),
+            displayVal: '',
+            parseError: '',
+            maxAmt: {{ (int) $maxAmount }},
+            largeThreshold: {{ (int) $largeAmountThreshold }},
+            oldAmount: {{ $oldAmountInt }},
+            oldWalletId: @js($oldWalletIdStr),
+            oldIsApproved: {{ $oldIsApproved ? 'true' : 'false' }},
+            oldTxType: @js($oldTxType),
+            walletMode: @entangle('edit_wallet_mode'),
+            walletId: @entangle('edit_wallet_id'),
+            txType: @entangle('edit_type'),
+            walletBalances: @js($editWalletBalances),
+            get numVal() {
+              const n = Number(this.rawVal);
+              return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+            },
+            get digitCount() {
+              return this.numVal > 0 ? String(this.numVal).length : 0;
+            },
+            get isLarge() {
+              return this.numVal >= this.largeThreshold;
+            },
+            get deltaAmount() {
+              return this.numVal - this.oldAmount;
+            },
+            get estimatedAfter() {
+              if (this.walletMode !== 'select' || !this.walletId || this.numVal <= 0) return null;
+              if (!Object.prototype.hasOwnProperty.call(this.walletBalances, this.walletId)) return null;
+              let base = Number(this.walletBalances[this.walletId]);
+              if (this.oldIsApproved && this.walletId === this.oldWalletId) {
+                base += this.oldTxType === 'credit' ? -this.oldAmount : this.oldAmount;
+              }
+              return this.txType === 'credit' ? (base + this.numVal) : (base - this.numVal);
+            },
+            init() {
+              this.displayVal = this.formatIdr(this.rawVal);
+              this.$watch('rawVal', (val) => {
+                this.displayVal = this.formatIdr(val);
+                if (!val) this.parseError = '';
+              });
+            },
+            onInput(e) {
+              const clean = e.target.value.replace(/\D/g, '').replace(/^0+/, '');
+              if (clean.length > 12) {
+                this.parseError = 'Maksimal 12 digit (Rp 999.999.999.999).';
+                e.target.value = this.displayVal;
+                return;
+              }
+              const num = clean ? parseInt(clean, 10) : null;
+              if (num !== null && num > this.maxAmt) {
+                this.parseError = 'Nominal melebihi batas maksimum (Rp 999.999.999.999).';
+                e.target.value = this.displayVal;
+                return;
+              }
+              if (num !== this.numVal) {
+                this.confirmed = false;
+              }
+              this.parseError = '';
+              this.rawVal = num;
+              this.displayVal = num ? this.formatIdr(num) : '';
+              e.target.value = this.displayVal;
+            },
+            onPaste(e) {
+              e.preventDefault();
+              const pasted = (e.clipboardData || window.clipboardData).getData('text');
+              const parsed = this.parsePastedRupiah(pasted, this.maxAmt);
+              if (parsed.error) {
+                this.parseError = parsed.error;
+                return;
+              }
+              if ((parsed.value || 0) !== this.numVal) {
+                this.confirmed = false;
+              }
+              this.parseError = '';
+              this.rawVal = parsed.value;
+              this.displayVal = parsed.value ? this.formatIdr(parsed.value) : '';
+              e.target.value = this.displayVal;
+            }
+          }" wire:key="edit-amount-{{ $editingTx->id }}">
+            <div class="flex items-center justify-between mb-1">
+              <label for="edit_amount_input" class="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+                Nominal Koreksi (Rp) <span class="text-red-500">*</span>
+              </label>
+              <span x-show="numVal > 0" class="text-[10px] font-semibold text-gray-500 dark:text-gray-400">
+                <span x-text="digitCount"></span> digit
+              </span>
+            </div>
+            <div class="relative">
+              <span class="pointer-events-none absolute left-3 top-2.5 text-xs font-bold text-gray-400">Rp</span>
+              <input
+                id="edit_amount_input"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                :value="displayVal"
+                @input="onInput($event)"
+                @paste="onPaste($event)"
+                placeholder="Contoh: 100.000.000"
+                class="w-full pl-10 pr-3 text-sm font-bold font-mono rounded-lg border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500"
+              />
+            </div>
+
+            <div x-show="parseError" x-cloak class="mt-1.5 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 dark:text-red-300" x-text="parseError"></div>
+
+            <!-- Box Perbandingan Lama vs Baru & Terbilang -->
+            <div class="mt-2 rounded-lg border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/80 dark:bg-indigo-950/40 px-3 py-2 text-xs space-y-1">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="text-gray-600 dark:text-gray-300">Nominal lama:</span>
+                <span class="font-mono font-semibold text-gray-700 dark:text-gray-200">Rp {{ number_format($oldAmountInt, 0, ',', '.') }}</span>
+              </div>
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="text-indigo-700 dark:text-indigo-300 font-semibold">Nominal baru:</span>
+                <span class="font-mono font-bold text-indigo-950 dark:text-indigo-100" x-text="numVal > 0 ? 'Rp ' + formatIdr(numVal) : '-'"></span>
+              </div>
+              <div x-show="numVal > 0 && deltaAmount !== 0" x-cloak class="flex items-center justify-between text-[11px]">
+                <span class="text-gray-600 dark:text-gray-300">Selisih nominal:</span>
+                <span class="font-mono font-bold" :class="deltaAmount > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'" x-text="(deltaAmount > 0 ? '+Rp ' : '-Rp ') + formatIdr(Math.abs(deltaAmount))"></span>
+              </div>
+              <div x-show="numVal > 0" x-cloak class="pt-1 border-t border-indigo-200 dark:border-indigo-800/60 font-bold text-indigo-900 dark:text-indigo-100" x-text="terbilangId(numVal) + ' Rupiah'"></div>
+              <template x-if="estimatedAfter !== null">
+                <div class="pt-1 border-t border-indigo-200 dark:border-indigo-800/60 flex items-center justify-between text-[11px]">
+                  <span class="text-gray-600 dark:text-gray-300">Estimasi saldo akhir dompet:</span>
+                  <span class="font-mono font-bold" :class="estimatedAfter < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'" x-text="(estimatedAfter < 0 ? '-Rp ' : 'Rp ') + formatIdr(Math.abs(estimatedAfter))"></span>
+                </div>
+              </template>
+            </div>
+
+            <!-- Peringatan & Konfirmasi Wajib Nominal Besar (>= 50 Jt) -->
+            <div x-show="isLarge" x-cloak class="mt-2 rounded-lg border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+              <div class="flex items-start gap-2">
+                <x-heroicon-o-exclamation-triangle class="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <span class="font-bold block">Konfirmasi Nominal Besar (≥ Rp {{ number_format($largeAmountThreshold, 0, ',', '.') }})</span>
+                  <span class="text-[11px]">Pastikan jumlah nol &amp; ejaan Terbilang sudah benar: <strong x-text="terbilangId(numVal) + ' Rupiah'"></strong>.</span>
+                </div>
+              </div>
+              <label class="flex items-start gap-2 cursor-pointer select-none pt-1 border-t border-amber-200 dark:border-amber-800/60">
+                <input type="checkbox" x-model="confirmed" class="mt-0.5 rounded border-amber-400 text-indigo-600 focus:ring-indigo-500">
+                <span class="text-[11px] font-semibold">Saya sudah memastikan nominal <span class="font-mono font-bold" x-text="'Rp ' + formatIdr(numVal)"></span> sudah benar.</span>
+              </label>
+            </div>
+
+            <!-- Quick Amount Chips -->
+            <div class="flex flex-wrap gap-1.5 mt-2">
+              <button type="button" wire:click="addEditAmount(100000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+100rb</button>
+              <button type="button" wire:click="addEditAmount(500000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+500rb</button>
+              <button type="button" wire:click="addEditAmount(1000000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+1 Jt</button>
+              <button type="button" wire:click="addEditAmount(2500000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+2.5 Jt</button>
+              <button type="button" wire:click="addEditAmount(5000000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+5 Jt</button>
+              <button type="button" wire:click="addEditAmount(10000000)" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 cursor-pointer">+10 Jt</button>
+              <button type="button" wire:click="resetEditAmount" class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900 border border-rose-200 dark:border-rose-800 cursor-pointer">Reset</button>
+            </div>
+            <x-input-error for="edit_amount" class="mt-1 text-xs" />
+            <x-input-error for="edit_confirm_large_amount" class="mt-1 text-xs" />
+          </div>
+
+          <!-- Tanggal & No Referensi -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">
+                Tanggal Transaksi <span class="text-red-500">*</span>
+              </label>
+              <input type="date" wire:model.live="edit_date" class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500" />
+              <x-input-error for="edit_date" class="mt-1 text-xs" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">
+                No. Referensi / Nota (Opsional)
+              </label>
+              <input type="text" wire:model.live="edit_reference_number" placeholder="Contoh: NOTA-0812, TRF-BCA" class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500" />
+              <x-input-error for="edit_reference_number" class="mt-1 text-xs" />
+            </div>
+          </div>
+
+          <!-- Keterangan -->
+          <div>
+            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">
+              Keterangan / Keperluan Transaksi <span class="text-red-500">*</span>
+            </label>
+            <textarea wire:model.live="edit_description" rows="2" class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500"></textarea>
+            <x-input-error for="edit_description" class="mt-1 text-xs" />
+          </div>
+
+          <!-- Alasan Koreksi (Wajib untuk approved) -->
+          <div>
+            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">
+              Alasan Koreksi / Edit
+              @if ($oldIsApproved)
+                <span class="text-red-500">*</span>
+              @else
+                <span class="text-gray-400 font-normal">(Opsional)</span>
+              @endif
+            </label>
+            <textarea wire:model.live="edit_reason" rows="2" placeholder="Contoh: Koreksi kelebihan satu angka nol (1 Miliar seharusnya 100 Juta)" class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500"></textarea>
+            <x-input-error for="edit_reason" class="mt-1 text-xs" />
+          </div>
+
+          <!-- Ganti Bukti -->
+          <div>
+            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">
+              Ganti Bukti / Struk / Nota (Opsional, Maks 5MB)
+            </label>
+            @if ($editingTx->proof_attachment_path)
+              <p class="text-[11px] text-emerald-600 dark:text-emerald-400 mb-1">
+                ✓ Bukti saat ini sudah terlampir. Biarkan kosong jika tidak ingin mengganti.
+              </p>
+            @endif
+            <input type="file" wire:model="edit_proof" accept="image/*,.pdf" class="w-full text-xs text-gray-500 file:mr-4 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100 dark:file:bg-indigo-950 dark:file:text-indigo-300" />
+            <x-input-error for="edit_proof" class="mt-1 text-xs" />
+          </div>
+        </div>
+      @endif
+    </x-slot>
+
+    <x-slot name="footer">
+      <div class="flex items-center justify-end gap-2">
+        <x-secondary-button wire:click="closeEditTransactionModal" wire:loading.attr="disabled">
+          Batal
+        </x-secondary-button>
+        <x-button wire:click="saveEditedTransaction" wire:loading.attr="disabled" class="bg-indigo-600 hover:bg-indigo-700">
+          <span wire:loading.remove wire:target="saveEditedTransaction">
+            {{ $editingTx?->status === 'approved' ? 'Simpan Koreksi' : 'Simpan Perubahan' }}
+          </span>
+          <span wire:loading wire:target="saveEditedTransaction">Menyimpan...</span>
         </x-button>
       </div>
     </x-slot>
