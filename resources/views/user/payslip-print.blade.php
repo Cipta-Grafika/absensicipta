@@ -286,7 +286,9 @@
                     $isCiptaFood = strcasecmp(trim($payroll->employee?->division?->name ?? ''), 'Cipta Food') === 0;
                     $lateMinutes = abs($payroll->total_late_minutes ?: 0);
                     if ($isCiptaFood && $totalLateAmount > 0) {
-                        $lateDaysCount = (int) round($totalLateAmount / 10000);
+                        $lateDaysCount = ($payroll->late_days_count ?? 0) > 0
+                            ? (int) $payroll->late_days_count
+                            : (int) round($totalLateAmount / 10000);
                         $lateLabel = "Telat ({$lateDaysCount} Hari @ 10rb)";
                     } else {
                         $lateLabel = "Telat" . ($lateMinutes > 0 ? " ({$lateMinutes} menit)" : '');

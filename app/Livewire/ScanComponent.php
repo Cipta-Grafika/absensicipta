@@ -1112,7 +1112,10 @@ class ScanComponent extends Component
             $wfh_deduction = ($days_divisor > 0) ? (int) round(($effective_wfh / $days_divisor) * (0.5 * $fixed_income)) : 0;
         }
 
-        $late_penalty_deduction = ($late_days_count > 3) ? (int) round(0.10 * $salary->attendance_allowance) : 0;
+        // Khusus divisi "Cipta Food": potongan terlambat hanya flat Rp 10.000/hari tanpa penalti tambahan >3x (hindari double hitung)
+        $late_penalty_deduction = (!$isCiptaFood && $late_days_count > 3)
+            ? (int) round(0.10 * $salary->attendance_allowance)
+            : 0;
 
         if ($salary->salary_type == 'daily') {
             $absent_deduction = 0;

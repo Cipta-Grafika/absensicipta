@@ -964,4 +964,156 @@ class AttendanceScheduleAndPayrollTest extends TestCase
         $this->assertStringContainsString('60 Menit', $lateDetailOther->name);
         $this->assertEquals(18000, (int) $lateDetailOther->amount);
     }
+
+    public function test_cipta_food_late_more_than_three_days_does_not_double_charge_late_penalty(): void
+    {
+        $payrollAdmin = User::factory()->create(['group' => 'payroll']);
+
+        $ciptaFoodDivision = \App\Models\Division::create(['name' => 'Cipta Food']);
+        $otherDivision = \App\Models\Division::create(['name' => 'Percetakan']);
+
+        $shift = \App\Models\Shift::create([
+            'name' => 'Shift Reguler',
+            'start_time' => '08:00:00',
+            'end_time' => '17:00:00',
+        ]);
+
+        $foodEmp = User::factory()->create([
+            'group' => 'user',
+            'status' => 'active',
+            'division_id' => $ciptaFoodDivision->id,
+            'off_days' => ['sunday'],
+        ]);
+
+        $otherEmp = User::factory()->create([
+            'group' => 'user',
+            'status' => 'active',
+            'division_id' => $otherDivision->id,
+            'off_days' => ['sunday'],
+        ]);
+
+        EmployeeSalary::create([
+            'employee_id' => $foodEmp->id,
+            'salary_type' => 'monthly',
+            'basic_salary' => 3000000,
+            'meal_allowance' => 0,
+            'transport_allowance' => 0,
+            'attendance_allowance' => 500000,
+            'late_deduction_rate' => 300,
+            'working_days_per_month' => 25,
+        ]);
+
+        EmployeeSalary::create([
+            'employee_id' => $otherEmp->id,
+            'salary_type' => 'monthly',
+            'basic_salary' => 3000000,
+            'meal_allowance' => 0,
+            'transport_allowance' => 0,
+            'attendance_allowance' => 500000,
+            'late_deduction_rate' => 300,
+            'working_days_per_month' => 25,
+        ]);
+
+        // 25 working days. Both employees are late on 5 days (30 min each => 150 min total).
+        for ($day = 1; $day <= 30; $day++) {
+            $dateStr = sprintf('2026-09-%02d', $day);
+            $isWork = ($day <= 25);
+            WorkSchedule::create(['user_id' => $foodEmp->id, 'date' => $dateStr, 'is_working_day' => $isWork]);
+            WorkSchedule::create(['user_id' => $otherEmp->id, 'date' => $dateStr, 'is_working_day' => $isWork]);
+
+            if ($isWork) {
+                $isLate = in_array($day, [1, 2, 3, 4, 5]);
+                $timeIn = $isLate ? '08:30:00' : '08:00:00';
+                $status = $isLate ? 'late' : 'present';
+
+                \App\Models\Attendance::create([
+                    'user_id' => $foodEmp->id,
+                    'shift_id' => $shift->id,
+                    'date' => $dateStr,
+                    'time_in' => $timeIn,
+                    'time_out' => '17:00:00',
+                    'status' => $status,
+                ]);
+
+                \App\Models\Attendance::create([
+                    'user_id' => $otherEmp->id,
+                    'shift_id' => $shift->id,
+                    'date' => $dateStr,
+                    'time_in' => $timeIn,
+                    'time_out' => '17:00:00',
+                    'status' => $status,
+                ]);
+            }
+        }
+
+        $this->actingAs($payrollAdmin);
+
+        Livewire::test(PayrollHistoryComponent::class)
+            ->set('generate_period_month', '2026-09')
+            ->set('generate_start_date', '2026-09-01')
+            ->set('generate_end_date', '2026-09-30')
+            ->call('generatePayroll');
+
+        $foodPayroll = Payroll::where('employee_id', $foodEmp->id)->where('period_month', '2026-09')->first();
+        $otherPayroll = Payroll::where('employee_id', $otherEmp->id)->where('period_month', '2026-09')->first();
+
+        $this->assertNotNull($foodPayroll);
+        $this->assertNotNull($otherPayroll);
+
+        // Cipta Food: 5 hari * Rp 10.000 = Rp 50.000 ONLY (no extra 10% attendance allowance penalty)
+        $this->assertEquals(50000, (int) $foodPayroll->total_deduction);
+        $this->assertEquals(3450000, (int) $foodPayroll->net_salary);
+        $foodDeductions = $foodPayroll->details->where('type', 'deduction');
+        $this->assertCount(1, $foodDeductions);
+        $this->assertSame('Potongan Terlambat (5 Hari @ Rp 10.000)', $foodDeductions->first()->name);
+        $this->assertEquals(50000, (int) $foodDeductions->first()->amount);
+        $this->assertFalse($foodDeductions->contains(fn ($d) => str_contains($d->name, 'Penalti Terlambat')));
+
+        // Realtime deduction preview on /home for Cipta Food (before payroll generated) must match (no double penalty)
+        $foodEmpRealtime = User::factory()->create([
+            'group' => 'user',
+            'status' => 'active',
+            'division_id' => $ciptaFoodDivision->id,
+            'off_days' => ['sunday'],
+        ]);
+        EmployeeSalary::create([
+            'employee_id' => $foodEmpRealtime->id,
+            'salary_type' => 'monthly',
+            'basic_salary' => 3000000,
+            'meal_allowance' => 0,
+            'transport_allowance' => 0,
+            'attendance_allowance' => 500000,
+            'late_deduction_rate' => 300,
+            'working_days_per_month' => 25,
+        ]);
+        for ($day = 1; $day <= 25; $day++) {
+            $dateStr = sprintf('2026-09-%02d', $day);
+            WorkSchedule::create(['user_id' => $foodEmpRealtime->id, 'date' => $dateStr, 'is_working_day' => true]);
+            $isLate = in_array($day, [1, 2, 3, 4, 5]);
+            \App\Models\Attendance::create([
+                'user_id' => $foodEmpRealtime->id,
+                'shift_id' => $shift->id,
+                'date' => $dateStr,
+                'time_in' => $isLate ? '08:30:00' : '08:00:00',
+                'time_out' => '17:00:00',
+                'status' => $isLate ? 'late' : 'present',
+            ]);
+        }
+        \Carbon\Carbon::setTestNow('2026-09-25 18:00:00');
+        try {
+            $scanComp = new \App\Livewire\ScanComponent();
+            $foodRealtime = $scanComp->calculateRealtimeDeductionData($foodEmpRealtime->fresh('division', 'salary'));
+            $this->assertFalse($foodRealtime['is_payroll_final']);
+            $this->assertFalse(collect($foodRealtime['items'])->contains(fn ($i) => str_contains($i['name'], 'Penalti Keterlambatan')));
+            $this->assertEquals(50000, (int) $foodRealtime['total']);
+        } finally {
+            \Carbon\Carbon::setTestNow();
+        }
+
+        // Other division: STILL gets both minute-based deduction (150 * 300 = 45.000) AND >3x penalty (10% * 500.000 = 50.000)
+        $this->assertEquals(95000, (int) $otherPayroll->total_deduction);
+        $this->assertEquals(3405000, (int) $otherPayroll->net_salary);
+        $otherDeductions = $otherPayroll->details->where('type', 'deduction');
+        $this->assertTrue($otherDeductions->contains(fn ($d) => $d->name === 'Penalti Terlambat >3x' && (int) $d->amount === 50000));
+    }
 }
